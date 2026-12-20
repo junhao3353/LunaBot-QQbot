@@ -553,13 +553,13 @@ class _TablePageState extends State<TablePage> {
     final int leftSeat = _mySeat >= 0 ? (_mySeat + 2) % 3 : 0;
     final int rightSeat = _mySeat >= 0 ? (_mySeat + 1) % 3 : 1;
     final int bottomSeat = _mySeat >= 0 ? _mySeat : 2;
-    final double oppPlayH = math.min(100.0, h * 0.20);
+    final double oppPlayH = math.min(118.0, h * 0.24);
     final double myPlayH = math.min(132.0, h * 0.24);
     final double handCardH = math.min(132.0, h * 0.33);
     final double handBlock = handCardH * 1.14 + 8;
     const double oppCardTop = 138; // 对手出牌：放在气泡下方（气泡在 top:92），避免和消息重叠
-    const double oppInset = 14; // 对手出牌离左右边缘留距离（不再贴边）
-    final double oppCardMaxW = w * 0.22;
+    final double oppInset = math.max(40.0, w * 0.075); // 对手出牌往中间靠（不再贴边），右侧对称
+    final double oppCardMaxW = w * 0.20;
 
     return Stack(
       clipBehavior: Clip.none,
@@ -648,13 +648,15 @@ class _TablePageState extends State<TablePage> {
           Positioned(right: 0, bottom: 2, child: _actionButtons(st)),
         // 右上：聊天输入框 + 离开
         Positioned(right: 62, top: 0, child: _topRight(w)),
-        // 观战席（有观战者时显示在桌面顶部中间，观战者的发言从观战席冒出来）
+        // 观战席（有观战者时显示在顶部左侧、左对手头像与底牌之间的空位，观战者的发言从观战席冒出来）
         if (st != null && st.observers.isNotEmpty)
           Positioned(
-            left: 0,
-            right: 0,
-            top: 84,
-            child: Center(child: _observerArea(st, w)),
+            left: 96,
+            top: 2,
+            child: SizedBox(
+              width: math.min(220.0, math.max(110.0, w * 0.22)),
+              child: _observerArea(st, w),
+            ),
           ),
         // 气泡消息画在最上层，避免被输入框/按钮/手牌盖住
         if (st != null) ..._allBubbles(st, leftSeat, rightSeat),
@@ -848,11 +850,11 @@ class _TablePageState extends State<TablePage> {
     return out;
   }
 
-  /// 观战席：所有观战者的头像 + 昵称（顶部中间）；观战者的发言气泡从这里冒出来。
+  /// 观战席：所有观战者的头像 + 昵称（顶部左侧空位）；观战者的发言气泡从这里冒出来。
   Widget _observerArea(RoomState st, double w) {
     final List<Map<String, dynamic>> obs = st.observers;
     if (obs.isEmpty) return const SizedBox.shrink();
-    final double maxW = math.max(150.0, w * 0.52);
+    final double maxW = math.max(110.0, w * 0.22);
     final List<Widget> items = <Widget>[];
     for (final Map<String, dynamic> o in obs) {
       final String qq = '${o['qq'] ?? ''}';
@@ -894,7 +896,7 @@ class _TablePageState extends State<TablePage> {
           children: <Widget>[
             QqAvatar(qq: qq, name: '${o['name'] ?? qq}', size: 20),
             const SizedBox(width: 4),
-            _bubbleBox(b),
+            Flexible(child: _bubbleBox(b)),
           ],
         ),
       ));
@@ -902,6 +904,7 @@ class _TablePageState extends State<TablePage> {
     }
     return Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         ConstrainedBox(
           constraints: BoxConstraints(maxWidth: maxW),
