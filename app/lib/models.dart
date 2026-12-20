@@ -23,14 +23,28 @@ String cardSuitLabel(int c) => c >= 52 ? '' : kSuits[c % 4];
 
 bool isRedCard(int c) => c == 53 || (c < 52 && (c % 4 == 1 || c % 4 == 3));
 
-/// 手牌显示顺序：大牌在前（rank 降序，同 rank 按花色）。
+/// 手牌显示顺序（从左到右）：大小王永远在最左边（大王、小王），
+/// 其余先按同点数张数从多到少，再按点数大小降序，同点数按花色。
 List<int> sortHand(Iterable<int> cards) {
   final list = cards.toList();
+  final Map<int, int> cnt = <int, int>{};
+  for (final c in list) {
+    if (isJokerCard(c)) continue;
+    final r = cardRank(c);
+    cnt[r] = (cnt[r] ?? 0) + 1;
+  }
   list.sort((a, b) {
+    final ja = isJokerCard(a);
+    final jb = isJokerCard(b);
+    if (ja != jb) return ja ? -1 : 1; // 大小王永远在最左边
     final ra = cardRank(a);
     final rb = cardRank(b);
-    if (ra != rb) return rb.compareTo(ra);
-    return (a % 4).compareTo(b % 4);
+    if (ja) return rb.compareTo(ra); // 大王(14) 在小王(13) 左边
+    final ca = cnt[ra] ?? 1;
+    final cb = cnt[rb] ?? 1;
+    if (ca != cb) return cb.compareTo(ca); // 张数多的在前
+    if (ra != rb) return rb.compareTo(ra); // 同张数按大小降序
+    return (a % 4).compareTo(b % 4); // 同 rank 按花色
   });
   return list;
 }

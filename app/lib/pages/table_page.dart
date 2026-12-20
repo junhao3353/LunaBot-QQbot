@@ -553,11 +553,13 @@ class _TablePageState extends State<TablePage> {
     final int leftSeat = _mySeat >= 0 ? (_mySeat + 2) % 3 : 0;
     final int rightSeat = _mySeat >= 0 ? (_mySeat + 1) % 3 : 1;
     final int bottomSeat = _mySeat >= 0 ? _mySeat : 2;
-    final double oppPlayH = math.min(120.0, h * 0.22);
+    final double oppPlayH = math.min(100.0, h * 0.20);
     final double myPlayH = math.min(132.0, h * 0.24);
     final double handCardH = math.min(132.0, h * 0.33);
     final double handBlock = handCardH * 1.14 + 8;
-    const double playTop = 92;
+    const double oppCardTop = 138; // 对手出牌：放在气泡下方（气泡在 top:92），避免和消息重叠
+    const double oppInset = 14; // 对手出牌离左右边缘留距离（不再贴边）
+    final double oppCardMaxW = w * 0.22;
 
     return Stack(
       clipBehavior: Clip.none,
@@ -577,25 +579,25 @@ class _TablePageState extends State<TablePage> {
         if (st != null && st.inGame) ...<Widget>[
           if (_playOf(st, leftSeat) != null)
             Positioned(
-              left: 4,
-              top: playTop,
+              left: oppInset,
+              top: oppCardTop,
               child: IgnorePointer(
                 child: _playedCards(
                   _playOf(st, leftSeat)!,
                   oppPlayH,
-                  w * 0.28,
+                  oppCardMaxW,
                 ),
               ),
             ),
           if (_playOf(st, rightSeat) != null)
             Positioned(
-              right: 4,
-              top: playTop,
+              right: oppInset,
+              top: oppCardTop,
               child: IgnorePointer(
                 child: _playedCards(
                   _playOf(st, rightSeat)!,
                   oppPlayH,
-                  w * 0.28,
+                  oppCardMaxW,
                 ),
               ),
             ),
@@ -812,6 +814,8 @@ class _TablePageState extends State<TablePage> {
         ),
         child: Text(
           text,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             color: Color(0xFF1B1F24),
             fontSize: 12,
@@ -833,10 +837,10 @@ class _TablePageState extends State<TablePage> {
     // 气泡放在各自头像下方（对手）/ 上方（自己），并限制在安全区内，
     // 不再压到右上角输入框和离开按钮。
     if (lq.isNotEmpty && _bubbles.containsKey(lq)) {
-      out.add(Positioned(left: 4, top: 92, child: _bubbleBox(_bubbles[lq]!)));
+      out.add(Positioned(left: 14, top: 92, child: _bubbleBox(_bubbles[lq]!)));
     }
     if (rq.isNotEmpty && _bubbles.containsKey(rq)) {
-      out.add(Positioned(right: 4, top: 92, child: _bubbleBox(_bubbles[rq]!)));
+      out.add(Positioned(right: 14, top: 92, child: _bubbleBox(_bubbles[rq]!)));
     }
     if (mq.isNotEmpty && _bubbles.containsKey(mq)) {
       out.add(Positioned(left: 4, bottom: 88, child: _bubbleBox(_bubbles[mq]!)));
@@ -1180,7 +1184,7 @@ class _TablePageState extends State<TablePage> {
         ),
       );
     }
-    final List<int> cards = sortHand(hand).reversed.toList();
+    final List<int> cards = sortHand(hand);
     final double cardH = math.min(132.0, h * 0.33);
     final double cardW = cardH * PlayingCard.aspect;
     final int n = cards.length;
