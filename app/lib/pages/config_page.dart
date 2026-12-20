@@ -57,6 +57,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
 
   bool _avatarLanded = false;
   double _safeInset = 0;
+  bool _musicOn = true;
   Offset? _btnCenter;
   Offset? _starCenter;
   double _btnSize = 66;
@@ -132,7 +133,10 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     _urlCtrl.text = url;
     _qqCtrl.text = qq;
     _pwCtrl.text = pw;
-    setState(() => _safeInset = prefs.getDouble('ddz_safe') ?? 0.0);
+    setState(() {
+      _safeInset = prefs.getDouble('ddz_safe') ?? 0.0;
+      _musicOn = prefs.getBool('ddz_music') ?? true;
+    });
     if (url.isEmpty) return;
 
     setState(() {
@@ -431,6 +435,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
 
   void _openSettings() {
     double safe = _safeInset;
+    bool music = _musicOn;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -484,6 +489,26 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                           ),
                         ],
                       ),
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.music_note_outlined),
+                      title: const Text(
+                        '牌桌背景音乐',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1B1F24),
+                        ),
+                      ),
+                      subtitle: const Text(
+                        '进入牌桌后循环播放（3 首轮播），下局进桌生效',
+                        style: TextStyle(fontSize: 12, color: Color(0xFF7A8694)),
+                      ),
+                      value: music,
+                      onChanged: (bool v) {
+                        setModal(() => music = v);
+                        _saveMusic(v);
+                      },
                     ),
                     ListTile(
                       leading: const Icon(Icons.logout_rounded),
@@ -747,6 +772,14 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
           ? QqAvatar(qq: _qq, name: _name, size: _starSize)
           : null,
     );
+  }
+
+  Future<void> _saveMusic(bool v) async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('ddz_music', v);
+    } catch (_) {}
+    if (mounted) setState(() => _musicOn = v);
   }
 
   Future<void> _saveSafeInset(double v) async {

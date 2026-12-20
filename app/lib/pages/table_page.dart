@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -46,7 +47,19 @@ class _TablePageState extends State<TablePage> {
   String _notice = '';
   Timer? _noticeTimer;
   double _safeInset = 0;
+  final Map<int, List<int>> _seatPlay = <int, List<int>>{}; // 座位 -> 最近一手牌
   final TextEditingController _chatCtrl = TextEditingController();
+
+  // 背景音乐：设置里可关（prefs: ddz_music）
+  final AudioPlayer _music = AudioPlayer();
+  StreamSubscription<void>? _musicDone;
+  bool _musicOn = true;
+  int _bgmIdx = 0;
+  static const List<String> _bgmTracks = <String>[
+    'music/bgm1.mp3',
+    'music/bgm2.mp3',
+    'music/bgm3.mp3',
+  ];
 
   @override
   void initState() {
@@ -65,8 +78,35 @@ class _TablePageState extends State<TablePage> {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final double v = prefs.getDouble('ddz_safe') ?? 0.0;
+      final bool musicOn = prefs.getBool('ddz_music') ?? true;
       if (!mounted) return;
-      setState(() => _safeInset = v);
+      setState(() {
+        _safeInset = v;
+        _musicOn = musicOn;
+      });
+      if (musicOn) _startMusic();
+    } catch (_) {}
+  }
+
+  void _startMusic() {
+    if (_musicDone != null) return;
+    _musicDone = _music.onPlayerComplete.listen((_) {
+      if (!mounted || !_musicOn) return;
+      _bgmIdx = (_bgmIdx + 1) % _bgmTracks.length;
+      _playBgm();
+    });
+    _playBgm();
+  }
+
+  Future<void> _playBgm() async {
+    try {
+      await _music.play(
+        AssetSource(_bgmTracks[_bgmIdx]),
+        volume: 0.45,
+        ctx: AudioContext(
+          iOS: AudioContextIOS(category: AVAudioSessionCategory.playback),
+        ),
+      );
     } catch (_) {}
   }
 
@@ -77,6 +117,8 @@ class _TablePageState extends State<TablePage> {
     for (final Timer t in _bubbleTimers.values) {
       t.cancel();
     }
+    _musicDone?.cancel();
+    _music.dispose();
     _chatCtrl.dispose();
     _client.dispose();
     SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
@@ -219,6 +261,7 @@ class _TablePageState extends State<TablePage> {
           } else {
             _selected.clear();
           }
+          if (st.last == null) _seatPlay.clear();
         });
         break;
       case 'event':
@@ -265,6 +308,7 @@ class _TablePageState extends State<TablePage> {
           t.cancel();
         }
         _bubbleTimers.clear();
+        _seatPlay.clear();
         _flash('新一局开始');
         break;
       case 'bid':
@@ -273,12 +317,12 @@ class _TablePageState extends State<TablePage> {
         if (seat >= 0) {
           _setBubble(_seatQq(seat), call ? '叫地主！' : '不叫', seconds: 2);
         }
-        _flash('${_seatName(seat)} ${call ? '叫地主' : '不叫'}');
         break;
       case 'landlord':
         _flash('地主是 ${_seatName((d['seat'] as num?)?.toInt() ?? -1)}');
         break;
       case 'redeal':
+        _seatPlay.clear();
         _flash('三家都不叫，重新发牌');
         break;
       case 'play':
@@ -286,13 +330,17 @@ class _TablePageState extends State<TablePage> {
         final List<int> cards = ((d['cards'] as List?) ?? const <Object?>[])
             .map((e) => (e as num).toInt())
             .toList();
-        if (seat >= 0) _clearBubble(_seatQq(seat));
-        _flash('${_seatName(seat)} 出了：${cardsText(cards)}');
+        if (seat >= 0) {
+          _clearBubble(_seatQq(seat));
+          _seatPlay[seat] = cards;
+        }
         break;
       case 'pass':
         final int seat = (d['seat'] as num?)?.toInt() ?? -1;
-        if (seat >= 0) _setBubble(_seatQq(seat), '要不起', seconds: 2);
-        _flash('${_seatName(seat)} 要不起');
+        if (seat >= 0) {
+          _setBubble(_seatQq(seat), '要不起', seconds: 2);
+          _seatPlay.remove(seat);
+        }
         break;
       case 'auto_takeover':
         _flash('${_seatName((d['seat'] as num?)?.toInt() ?? -1)} 超时，人机代打');
@@ -454,7 +502,11 @@ class _TablePageState extends State<TablePage> {
     final RoomState? st = _state;
     final int leftSeat = _mySeat >= 0 ? (_mySeat + 2) % 3 : 0;
     final int rightSeat = _mySeat >= 0 ? (_mySeat + 1) % 3 : 1;
-    final double playH = math.min(104.0, h * 0.20);
+    final double oppPlayH = math.min(120.0, h * 0.22);
+    final double myPlayH = math.min(132.0, h * 0.24);
+    final double handCardH = math.min(132.0, h * 0.33);
+    final double handBlock = handCardH * 1.14 + 8;
+    const double playTop = 92;
 
     return Stack(
       clipBehavior: Clip.none,
@@ -470,24 +522,57 @@ class _TablePageState extends State<TablePage> {
         // 左右对手
         Positioned(left: 0, top: 0, child: _opponent(leftSeat, st)),
         Positioned(right: 0, top: 0, child: _opponent(rightSeat, st)),
-        // 头像旁气泡
-        if (st != null) ..._allBubbles(st, leftSeat, rightSeat),
-        // 中央：对局中显示桌面出牌，否则显示小菜单
-        if (st != null && st.inGame)
-          Positioned(
-            left: 0,
-            right: 0,
-            top: h * 0.215,
-            child: IgnorePointer(child: Center(child: _centerPlay(st, w, h))),
-          )
-        else if (st != null)
+        // 各座位最近出的一手牌（靠近本人位置，放大显示）
+        if (st != null && st.inGame) ...<Widget>[
+          if (_playOf(st, leftSeat) != null)
+            Positioned(
+              left: 4,
+              top: playTop,
+              child: IgnorePointer(
+                child: _playedCards(
+                  _playOf(st, leftSeat)!,
+                  oppPlayH,
+                  w * 0.28,
+                ),
+              ),
+            ),
+          if (_playOf(st, rightSeat) != null)
+            Positioned(
+              right: 4,
+              top: playTop,
+              child: IgnorePointer(
+                child: _playedCards(
+                  _playOf(st, rightSeat)!,
+                  oppPlayH,
+                  w * 0.28,
+                ),
+              ),
+            ),
+          if (_mySeat >= 0 && _playOf(st, _mySeat) != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: handBlock + 4,
+              child: Center(
+                child: IgnorePointer(
+                  child: _playedCards(
+                    _playOf(st, _mySeat)!,
+                    myPlayH,
+                    w * 0.42,
+                  ),
+                ),
+              ),
+            ),
+        ],
+        // 中央：非对局时显示小菜单（对局中桌面中央不放牌）
+        if (st != null && !st.inGame)
           Positioned.fill(child: Center(child: _centerMenu(st))),
-        // 系统提示
+        // 系统提示（顶部中间，底牌下方）
         if (_notice.isNotEmpty)
           Positioned(
             left: 0,
             right: 0,
-            top: h * 0.215 + playH + 10,
+            top: 56,
             child: Center(child: _noticePill(_notice)),
           ),
         // 我（左下）
@@ -505,7 +590,44 @@ class _TablePageState extends State<TablePage> {
           Positioned(right: 0, bottom: 2, child: _actionButtons(st)),
         // 右上：聊天输入框 + 离开
         Positioned(right: 62, top: 0, child: _topRight(w)),
+        // 气泡消息画在最上层，避免被输入框/按钮/手牌盖住
+        if (st != null) ..._allBubbles(st, leftSeat, rightSeat),
       ],
+    );
+  }
+
+  List<int>? _playOf(RoomState st, int seat) {
+    final List<int>? mine = _seatPlay[seat];
+    if (mine != null) return mine;
+    final LastPlay? last = st.last;
+    if (last != null && last.seat == seat && last.cards.isNotEmpty) {
+      return last.cards;
+    }
+    return null;
+  }
+
+  /// 一组出的牌：叠放显示，近座位位置放大。
+  Widget _playedCards(List<int> cards, double ch, double maxW) {
+    final double cw = ch * PlayingCard.aspect;
+    final int n = cards.length;
+    final double step = n <= 1
+        ? 0.0
+        : math.min(cw * 0.58, math.max(8.0, (maxW - cw) / (n - 1)));
+    final double total = cw + step * (n - 1);
+    return SizedBox(
+      width: total,
+      height: ch,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          for (int i = 0; i < n; i++)
+            Positioned(
+              left: i * step,
+              top: 0,
+              child: PlayingCard(card: cards[i], height: ch),
+            ),
+        ],
+      ),
     );
   }
 
@@ -644,14 +766,16 @@ class _TablePageState extends State<TablePage> {
     final String mq = _mySeat >= 0
         ? (st.seatAt(_mySeat)?.qq ?? widget.qq)
         : widget.qq;
+    // 气泡放在各自头像下方（对手）/ 上方（自己），并限制在安全区内，
+    // 不再压到右上角输入框和离开按钮。
     if (lq.isNotEmpty && _bubbles.containsKey(lq)) {
-      out.add(Positioned(left: 56, top: 6, child: _bubbleBox(_bubbles[lq]!)));
+      out.add(Positioned(left: 4, top: 92, child: _bubbleBox(_bubbles[lq]!)));
     }
     if (rq.isNotEmpty && _bubbles.containsKey(rq)) {
-      out.add(Positioned(right: 56, top: 6, child: _bubbleBox(_bubbles[rq]!)));
+      out.add(Positioned(right: 4, top: 92, child: _bubbleBox(_bubbles[rq]!)));
     }
     if (_bubbles.containsKey(mq)) {
-      out.add(Positioned(left: 46, bottom: 24, child: _bubbleBox(_bubbles[mq]!)));
+      out.add(Positioned(left: 4, bottom: 88, child: _bubbleBox(_bubbles[mq]!)));
     }
     return out;
   }
@@ -673,59 +797,6 @@ class _TablePageState extends State<TablePage> {
           ),
         ),
       ),
-    );
-  }
-
-  /// 桌面中央：上一手出的牌，放大居中显示。
-  Widget _centerPlay(RoomState st, double w, double h) {
-    final LastPlay? last = st.last;
-    if (last == null || last.cards.isEmpty) return const SizedBox.shrink();
-    final double ch = math.min(104.0, h * 0.20);
-    final double cw = ch * PlayingCard.aspect;
-    final int n = last.cards.length;
-    final double maxW = w * 0.66;
-    final double step = n <= 1
-        ? 0.0
-        : math.min(cw * 0.62, math.max(12.0, (maxW - cw) / (n - 1)));
-    final double total = cw + step * (n - 1);
-    final String who = last.seat == _mySeat ? '你' : _seatName(last.seat);
-    final String label =
-        last.comboName.isEmpty ? who : '$who · ${last.comboName}';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-          decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.42),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        const SizedBox(height: 5),
-        SizedBox(
-          width: total,
-          height: ch,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              for (int i = 0; i < n; i++)
-                Positioned(
-                  left: i * step,
-                  top: 0,
-                  child: PlayingCard(card: last.cards[i], height: ch),
-                ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 

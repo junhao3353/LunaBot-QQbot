@@ -7,6 +7,7 @@ environment:
   sdk: '>=3.3.0 <4.0.0'
 
 dependencies:
+  audioplayers: ^6.4.0
   flutter:
     sdk: flutter
   shared_preferences: ^2.3.2
@@ -21,3 +22,4 @@ flutter:
   assets:
     - assets/
     - assets/cards/
+    - assets/music/

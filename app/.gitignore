@@ -18,3 +18,6 @@ ios/Flutter/ephemeral/
 ios/Runner.xcworkspace/xcuserdata/
 ios/Runner.xcodeproj/xcuserdata/
 *.ipa
+
+# 牌桌背景音乐（根 .gitignore 忽略 *.mp3，这里放行）
+!assets/music/*.mp3
