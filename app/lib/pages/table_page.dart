@@ -50,9 +50,12 @@ class _TablePageState extends State<TablePage> {
   final Map<int, List<int>> _seatPlay = <int, List<int>>{}; // 座位 -> 最近一手牌
   final TextEditingController _chatCtrl = TextEditingController();
 
-  // 背景音乐：设置里可关（prefs: ddz_music）
+  // 背景音乐：设置里可关（prefs: ddz_music）；三首依次播，第三首放完回到第一首无限循环
   final AudioPlayer _music = AudioPlayer();
   StreamSubscription<void>? _musicDone;
+  StreamSubscription<Duration>? _musicDur;
+  Timer? _bgmWatchdog;
+  int _bgmGen = 0;
   bool _musicOn = true;
   int _bgmIdx = 0;
   static const List<String> _bgmTracks = <String>[
@@ -90,23 +93,49 @@ class _TablePageState extends State<TablePage> {
 
   void _startMusic() {
     if (_musicDone != null) return;
-    _musicDone = _music.onPlayerComplete.listen((_) {
-      if (!mounted || !_musicOn) return;
-      _bgmIdx = (_bgmIdx + 1) % _bgmTracks.length;
-      _playBgm();
-    });
+    _musicDone = _music.onPlayerComplete.listen((_) => _onBgmFinished());
+    _musicDur = _music.onDurationChanged.listen(_armBgmWatchdog);
+    _prepareMusic();
     _playBgm();
   }
 
-  Future<void> _playBgm() async {
+  Future<void> _prepareMusic() async {
     try {
-      await _music.play(
-        AssetSource(_bgmTracks[_bgmIdx]),
-        volume: 0.45,
-        ctx: AudioContext(
-          iOS: AudioContextIOS(category: AVAudioSessionCategory.playback),
-        ),
-      );
+      // ReleaseMode.stop：播完不释放播放器，下一首直接能接着播（release 模式下 iOS 第二/三首后容易没声）
+      await _music.setReleaseMode(ReleaseMode.stop);
+      await _music.setAudioContext(AudioContext(
+        iOS: AudioContextIOS(category: AVAudioSessionCategory.playback),
+      ));
+    } catch (_) {}
+  }
+
+  void _onBgmFinished() {
+    if (!mounted || !_musicOn) return;
+    _bgmWatchdog?.cancel();
+    _bgmIdx = (_bgmIdx + 1) % _bgmTracks.length;
+    _playBgm();
+  }
+
+  /// 兜底：个别系统播完不发 complete 事件，按歌曲时长 + 2 秒自己切到下一首
+  void _armBgmWatchdog(Duration d) {
+    _bgmWatchdog?.cancel();
+    if (d <= Duration.zero) return;
+    final int gen = _bgmGen;
+    _bgmWatchdog = Timer(d + const Duration(seconds: 2), () {
+      if (!mounted || !_musicOn || gen != _bgmGen) return;
+      _onBgmFinished();
+    });
+  }
+
+  Future<void> _playBgm() async {
+    _bgmWatchdog?.cancel();
+    final int gen = ++_bgmGen;
+    try {
+      try {
+        await _music.stop();
+      } catch (_) {}
+      if (!mounted || !_musicOn || gen != _bgmGen) return;
+      await _music.play(AssetSource(_bgmTracks[_bgmIdx]), volume: 0.45);
     } catch (_) {}
   }
 
@@ -117,6 +146,8 @@ class _TablePageState extends State<TablePage> {
     for (final Timer t in _bubbleTimers.values) {
       t.cancel();
     }
+    _bgmWatchdog?.cancel();
+    _musicDur?.cancel();
     _musicDone?.cancel();
     _music.dispose();
     _chatCtrl.dispose();
@@ -191,6 +222,22 @@ class _TablePageState extends State<TablePage> {
     _bubbleTimers.remove(key)?.cancel();
     if (!mounted) return;
     if (_bubbles.containsKey(key)) setState(() => _bubbles.remove(key));
+  }
+
+  // 叫地主 / 不叫 / 要不起 这类「状态气泡」：别盖掉 / 别清掉刚发的聊天文字
+  static const Set<String> _kStatusBubbles = <String>{'叫地主！', '不叫', '要不起'};
+
+  void _clearStatusBubble(String key) {
+    if (key.isEmpty) return;
+    final String? cur = _bubbles[key];
+    if (cur != null && _kStatusBubbles.contains(cur)) _clearBubble(key);
+  }
+
+  void _statusBubble(String key, String text, {int seconds = 2}) {
+    if (key.isEmpty) return;
+    final String? cur = _bubbles[key];
+    if (cur != null && !_kStatusBubbles.contains(cur)) return; // 聊天气泡优先，不被状态盖掉
+    _setBubble(key, text, seconds: seconds);
   }
 
   String _seatName(int seat) {
@@ -315,7 +362,7 @@ class _TablePageState extends State<TablePage> {
         final int seat = (d['seat'] as num?)?.toInt() ?? -1;
         final bool call = d['call'] == true;
         if (seat >= 0) {
-          _setBubble(_seatQq(seat), call ? '叫地主！' : '不叫', seconds: 2);
+          _statusBubble(_seatQq(seat), call ? '叫地主！' : '不叫');
         }
         break;
       case 'landlord':
@@ -331,14 +378,14 @@ class _TablePageState extends State<TablePage> {
             .map((e) => (e as num).toInt())
             .toList();
         if (seat >= 0) {
-          _clearBubble(_seatQq(seat));
+          _clearStatusBubble(_seatQq(seat));
           _seatPlay[seat] = cards;
         }
         break;
       case 'pass':
         final int seat = (d['seat'] as num?)?.toInt() ?? -1;
         if (seat >= 0) {
-          _setBubble(_seatQq(seat), '要不起', seconds: 2);
+          _statusBubble(_seatQq(seat), '要不起');
           _seatPlay.remove(seat);
         }
         break;
@@ -356,6 +403,9 @@ class _TablePageState extends State<TablePage> {
         break;
       case 'invite_accept':
         _flash('AI 进桌了（座位${d['seat']}）');
+        break;
+      case 'ai_leave':
+        _flash('${d['name'] ?? 'AI'} 离开牌桌了（房间 5 分钟没有真人）');
         break;
       default:
         break;
@@ -502,6 +552,7 @@ class _TablePageState extends State<TablePage> {
     final RoomState? st = _state;
     final int leftSeat = _mySeat >= 0 ? (_mySeat + 2) % 3 : 0;
     final int rightSeat = _mySeat >= 0 ? (_mySeat + 1) % 3 : 1;
+    final int bottomSeat = _mySeat >= 0 ? _mySeat : 2;
     final double oppPlayH = math.min(120.0, h * 0.22);
     final double myPlayH = math.min(132.0, h * 0.24);
     final double handCardH = math.min(132.0, h * 0.33);
@@ -548,7 +599,7 @@ class _TablePageState extends State<TablePage> {
                 ),
               ),
             ),
-          if (_mySeat >= 0 && _playOf(st, _mySeat) != null)
+          if (_playOf(st, bottomSeat) != null)
             Positioned(
               left: 0,
               right: 0,
@@ -556,7 +607,7 @@ class _TablePageState extends State<TablePage> {
               child: Center(
                 child: IgnorePointer(
                   child: _playedCards(
-                    _playOf(st, _mySeat)!,
+                    _playOf(st, bottomSeat)!,
                     myPlayH,
                     w * 0.42,
                   ),
@@ -575,8 +626,13 @@ class _TablePageState extends State<TablePage> {
             top: 56,
             child: Center(child: _noticePill(_notice)),
           ),
-        // 我（左下）
-        if (st != null) Positioned(left: 0, bottom: 0, child: _meBadge(st)),
+        // 我（左下）；观战时左下显示 2 号座位的玩家
+        if (st != null)
+          Positioned(
+            left: 0,
+            bottom: 0,
+            child: _mySeat >= 0 ? _meBadge(st) : _opponent(bottomSeat, st),
+          ),
         // 手牌
         if (st != null)
           Positioned(
@@ -590,6 +646,14 @@ class _TablePageState extends State<TablePage> {
           Positioned(right: 0, bottom: 2, child: _actionButtons(st)),
         // 右上：聊天输入框 + 离开
         Positioned(right: 62, top: 0, child: _topRight(w)),
+        // 观战席（有观战者时显示在桌面顶部中间，观战者的发言从观战席冒出来）
+        if (st != null && st.observers.isNotEmpty)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 84,
+            child: Center(child: _observerArea(st, w)),
+          ),
         // 气泡消息画在最上层，避免被输入框/按钮/手牌盖住
         if (st != null) ..._allBubbles(st, leftSeat, rightSeat),
       ],
@@ -763,9 +827,9 @@ class _TablePageState extends State<TablePage> {
     final List<Widget> out = <Widget>[];
     final String lq = st.seatAt(leftSeat)?.qq ?? '';
     final String rq = st.seatAt(rightSeat)?.qq ?? '';
-    final String mq = _mySeat >= 0
-        ? (st.seatAt(_mySeat)?.qq ?? widget.qq)
-        : widget.qq;
+    final int bottomSeat = _mySeat >= 0 ? _mySeat : 2;
+    final String mq = st.seatAt(bottomSeat)?.qq ??
+        (_mySeat >= 0 ? widget.qq : '');
     // 气泡放在各自头像下方（对手）/ 上方（自己），并限制在安全区内，
     // 不再压到右上角输入框和离开按钮。
     if (lq.isNotEmpty && _bubbles.containsKey(lq)) {
@@ -774,10 +838,98 @@ class _TablePageState extends State<TablePage> {
     if (rq.isNotEmpty && _bubbles.containsKey(rq)) {
       out.add(Positioned(right: 4, top: 92, child: _bubbleBox(_bubbles[rq]!)));
     }
-    if (_bubbles.containsKey(mq)) {
+    if (mq.isNotEmpty && _bubbles.containsKey(mq)) {
       out.add(Positioned(left: 4, bottom: 88, child: _bubbleBox(_bubbles[mq]!)));
     }
     return out;
+  }
+
+  /// 观战席：所有观战者的头像 + 昵称（顶部中间）；观战者的发言气泡从这里冒出来。
+  Widget _observerArea(RoomState st, double w) {
+    final List<Map<String, dynamic>> obs = st.observers;
+    if (obs.isEmpty) return const SizedBox.shrink();
+    final double maxW = math.max(150.0, w * 0.52);
+    final List<Widget> items = <Widget>[];
+    for (final Map<String, dynamic> o in obs) {
+      final String qq = '${o['qq'] ?? ''}';
+      final String nm = '${o['name'] ?? qq}';
+      final bool mine = qq.isNotEmpty && qq == widget.qq;
+      items.add(Padding(
+        padding: const EdgeInsets.only(left: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            QqAvatar(qq: qq, name: nm, size: 18),
+            const SizedBox(width: 3),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 64),
+              child: Text(
+                mine ? '$nm(你)' : nm,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ));
+    }
+    final List<Widget> bubbles = <Widget>[];
+    for (final Map<String, dynamic> o in obs) {
+      final String qq = '${o['qq'] ?? ''}';
+      final String? b = _bubbles[qq];
+      if (b == null) continue;
+      bubbles.add(Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            QqAvatar(qq: qq, name: '${o['name'] ?? qq}', size: 20),
+            const SizedBox(width: 4),
+            _bubbleBox(b),
+          ],
+        ),
+      ));
+      if (bubbles.length >= 2) break;
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxW),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.38),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white24),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Text(
+                    '观战席',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  ...items,
+                ],
+              ),
+            ),
+          ),
+        ),
+        ...bubbles,
+      ],
+    );
   }
 
   Widget _noticePill(String text) {
@@ -1007,7 +1159,7 @@ class _TablePageState extends State<TablePage> {
             borderRadius: BorderRadius.circular(12),
           ),
           child: const Text(
-            '观战中 · 可看所有人的牌，右上输入框发言',
+            '观战中 · 可看所有人的牌',
             style: TextStyle(color: Colors.white70, fontSize: 11),
           ),
         ),

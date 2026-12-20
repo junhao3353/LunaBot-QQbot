@@ -21,3 +21,6 @@ ios/Runner.xcodeproj/xcuserdata/
 
 # 牌桌背景音乐（根 .gitignore 忽略 *.mp3，这里放行）
 !assets/music/*.mp3
+
+# 本地构建产物（CI 下载的 IPA/APK）
+dist/
