@@ -93,6 +93,10 @@ class SeatAvatar extends StatelessWidget {
       );
     }
     if (s.kind == 'ai') {
+      // AI 用主程序自己的 QQ 头像（服务端 ai 座位的 qq 就是机器人 QQ 号）
+      if (RegExp(r'^\d+$').hasMatch(s.qq.trim())) {
+        return QqAvatar(qq: s.qq, name: s.name, size: size);
+      }
       return ClipOval(
         child: Image.asset(
           'assets/avatar_ai.png',

@@ -3,21 +3,15 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../client.dart';
 import '../models.dart';
 import '../widgets/playing_card.dart';
 import '../widgets/seat_avatar.dart';
 
-class _Line {
-  final String text;
-  final Color color;
-  final bool bold;
-
-  _Line(this.text, {this.color = const Color(0xFFE8EEF5), this.bold = false});
-}
-
-/// 牌桌页（横屏）：背景图 + 对手头像 + 中间菜单/出牌区 + 底部手牌。
+/// 牌桌页（横屏）：背景图 + 对手头像 + 桌面中央出牌/小菜单 + 底部手牌。
+/// 聊天：右上输入框，消息以气泡形式从头像旁弹出；不再有聊天/日志面板。
 class TablePage extends StatefulWidget {
   final String url;
   final String qq;
@@ -47,12 +41,12 @@ class _TablePageState extends State<TablePage> {
   bool _authErr = false;
 
   final Set<int> _selected = <int>{};
-  final Map<int, List<int>> _lastCards = <int, List<int>>{};
-  final Map<int, bool> _lastPass = <int, bool>{};
-  final List<_Line> _lines = <_Line>[];
-  final ScrollController _scroll = ScrollController();
+  final Map<String, String> _bubbles = <String, String>{}; // qq -> 气泡文字
+  final Map<String, Timer> _bubbleTimers = <String, Timer>{};
+  String _notice = '';
+  Timer? _noticeTimer;
+  double _safeInset = 0;
   final TextEditingController _chatCtrl = TextEditingController();
-  bool _showPanel = true;
 
   @override
   void initState() {
@@ -62,14 +56,27 @@ class _TablePageState extends State<TablePage> {
       DeviceOrientation.landscapeRight,
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _loadPrefs();
     _sub = _client.stream.listen(_onMessage);
     _connectAndLogin();
+  }
+
+  Future<void> _loadPrefs() async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final double v = prefs.getDouble('ddz_safe') ?? 0.0;
+      if (!mounted) return;
+      setState(() => _safeInset = v);
+    } catch (_) {}
   }
 
   @override
   void dispose() {
     _sub?.cancel();
-    _scroll.dispose();
+    _noticeTimer?.cancel();
+    for (final Timer t in _bubbleTimers.values) {
+      t.cancel();
+    }
     _chatCtrl.dispose();
     _client.dispose();
     SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
@@ -115,24 +122,43 @@ class _TablePageState extends State<TablePage> {
     );
   }
 
-  void _addLine(String text, {Color? color, bool bold = false}) {
-    if (!mounted) return;
-    setState(() {
-      _lines.add(_Line(
-        text,
-        color: color ?? const Color(0xFFE8EEF5),
-        bold: bold,
-      ));
-      if (_lines.length > 300) {
-        _lines.removeRange(0, _lines.length - 300);
-      }
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
+  /// 系统提示：短暂显示在桌面中央偏上的位置。
+  void _flash(String text) {
+    if (!mounted || text.isEmpty) return;
+    _noticeTimer?.cancel();
+    setState(() => _notice = text);
+    _noticeTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _notice = '');
     });
   }
+
+  /// 头像旁的气泡（聊天 / 要不起 / 叫地主 等），几秒后自动消失。
+  void _setBubble(String key, String text, {int seconds = 4}) {
+    if (key.isEmpty) return;
+    _bubbleTimers.remove(key)?.cancel();
+    if (!mounted) return;
+    setState(() => _bubbles[key] = text);
+    _bubbleTimers[key] = Timer(Duration(seconds: seconds), () {
+      if (!mounted) return;
+      setState(() => _bubbles.remove(key));
+    });
+  }
+
+  void _clearBubble(String key) {
+    if (key.isEmpty) return;
+    _bubbleTimers.remove(key)?.cancel();
+    if (!mounted) return;
+    if (_bubbles.containsKey(key)) setState(() => _bubbles.remove(key));
+  }
+
+  String _seatName(int seat) {
+    final SeatInfo? s = _state?.seatAt(seat);
+    if (s == null) return '座位$seat';
+    if (seat == _mySeat) return '你';
+    return s.name.isEmpty ? '座位$seat' : s.name;
+  }
+
+  String _seatQq(int seat) => _state?.seatAt(seat)?.qq ?? '';
 
   // ---------- 消息处理 ----------
   void _onMessage(Map<String, dynamic> m) {
@@ -151,7 +177,7 @@ class _TablePageState extends State<TablePage> {
           _myName = '${data['name'] ?? widget.qq}';
           _status = '已登录：$_myName';
         });
-        _addLine('登录成功：$_myName');
+        _flash('登录成功：$_myName');
         break;
       case 'login.err':
         _authErr = true;
@@ -173,24 +199,23 @@ class _TablePageState extends State<TablePage> {
           _status = '连接断开';
           _loginError = '${data['error'] ?? '连接已断开'}';
         });
-        _addLine('连接断开：${data['error'] ?? ''}', color: Colors.redAccent);
         break;
       case 'room.joined':
         _mySeat = (data['seat'] as num?)?.toInt() ?? -1;
         if (_mySeat >= 0) {
-          _addLine('你已入座：座位 $_mySeat');
+          _flash('你已入座：座位 $_mySeat');
         } else {
-          _addLine('牌桌已满，你是观战（能看所有人的牌，可发言）');
+          _flash('牌桌已满，你是观战（能看所有人的牌，可发言）');
         }
-        setState(() {});
+        if (mounted) setState(() {});
         break;
       case 'room.state':
-        final st = RoomState.fromJson(data);
+        final RoomState st = RoomState.fromJson(data);
         setState(() {
           _state = st;
-          final hand = st.hand;
+          final List<int>? hand = st.hand;
           if (hand != null) {
-            _selected.removeWhere((c) => !hand.contains(c));
+            _selected.removeWhere((int c) => !hand.contains(c));
           } else {
             _selected.clear();
           }
@@ -200,39 +225,30 @@ class _TablePageState extends State<TablePage> {
         _onEvent(data);
         break;
       case 'chat':
-        final isAi = data['from_ai'] == true;
-        final name = '${data['name'] ?? data['qq'] ?? ''}';
-        _addLine(
-          '${isAi ? '🤖 ' : ''}$name：${data['text'] ?? ''}',
-          color: isAi ? const Color(0xFFD1B3FF) : const Color(0xFF9FD4FF),
-        );
+        final String qq = '${data['qq'] ?? ''}';
+        final String text = '${data['text'] ?? ''}';
+        if (text.isNotEmpty) _setBubble(qq, text);
         break;
       case 'invite.pending':
-        _addLine(
-          '已发邀请，等 AI 回应…（第 ${data['invited_before'] ?? data['count'] ?? 1} 次邀请）',
-        );
+        _flash('已发邀请，等 AI 回应…（第 ${data['invited_before'] ?? data['count'] ?? 1} 次）');
         break;
       case 'invite.result':
         if (data['ok'] == true || data['accepted'] == true) {
-          _addLine('AI 接受了邀请，进桌了', color: const Color(0xFF8BE28B));
+          _flash('AI 接受了邀请，进桌了');
         } else {
-          _addLine('邀请未成功：${data['error'] ?? 'AI 没接受'}');
+          _flash('邀请未成功：${data['error'] ?? 'AI 没接受'}');
         }
         break;
       case 'game.result':
-        final w = data['winner'] == 'landlord' ? '地主' : '农民';
-        _addLine(
-          '本局结束：$w 赢（赢家座位 ${data['winner_seat']}）',
-          color: const Color(0xFF8BE28B),
-          bold: true,
-        );
+        final String w = data['winner'] == 'landlord' ? '地主' : '农民';
+        _flash('本局结束：$w 赢');
         break;
       case 'takeover.result':
-        _addLine(data['ok'] == true ? '接管座位成功' : '接管失败（你不在托管中）');
+        _flash(data['ok'] == true ? '接管座位成功' : '接管失败（你不在托管中）');
         break;
       case 'error':
-        final err = '${data['error'] ?? ''}';
-        _addLine('错误：$err', color: const Color(0xFFFF8A80));
+        final String err = '${data['error'] ?? ''}';
+        _flash('错误：$err');
         _toast(err);
         break;
       default:
@@ -244,62 +260,57 @@ class _TablePageState extends State<TablePage> {
     final k = d['kind'];
     switch (k) {
       case 'start':
-        _lastCards.clear();
-        _lastPass.clear();
-        final order = ((d['order'] as List?) ?? const [])
-            .map((e) => '座位$e')
-            .join('、');
-        _addLine('—— 新一局开始，叫地主顺序：$order', bold: true);
+        _bubbles.clear();
+        for (final Timer t in _bubbleTimers.values) {
+          t.cancel();
+        }
+        _bubbleTimers.clear();
+        _flash('新一局开始');
         break;
       case 'bid':
-        _addLine('座位${d['seat']} ${d['call'] == true ? '叫地主' : '不叫'}');
+        final int seat = (d['seat'] as num?)?.toInt() ?? -1;
+        final bool call = d['call'] == true;
+        if (seat >= 0) {
+          _setBubble(_seatQq(seat), call ? '叫地主！' : '不叫', seconds: 2);
+        }
+        _flash('${_seatName(seat)} ${call ? '叫地主' : '不叫'}');
         break;
       case 'landlord':
-        _addLine('地主是 座位${d['seat']}', bold: true);
-        final bottom = ((d['bottom'] as List?) ?? const [])
-            .map((e) => (e as num).toInt())
-            .toList();
-        if (bottom.isNotEmpty) _addLine('底牌：${cardsText(bottom)}');
+        _flash('地主是 ${_seatName((d['seat'] as num?)?.toInt() ?? -1)}');
         break;
       case 'redeal':
-        _addLine('三家都不叫，重新发牌');
+        _flash('三家都不叫，重新发牌');
         break;
       case 'play':
-        final seat = (d['seat'] as num?)?.toInt() ?? -1;
-        final cards = ((d['cards'] as List?) ?? const [])
+        final int seat = (d['seat'] as num?)?.toInt() ?? -1;
+        final List<int> cards = ((d['cards'] as List?) ?? const <Object?>[])
             .map((e) => (e as num).toInt())
             .toList();
-        if (seat >= 0) {
-          _lastCards[seat] = cards;
-          _lastPass.remove(seat);
-        }
-        _addLine('座位$seat 出牌：${cardsText(cards)}');
+        if (seat >= 0) _clearBubble(_seatQq(seat));
+        _flash('${_seatName(seat)} 出了：${cardsText(cards)}');
         break;
       case 'pass':
-        final seat = (d['seat'] as num?)?.toInt() ?? -1;
-        if (seat >= 0) {
-          _lastPass[seat] = true;
-          _lastCards.remove(seat);
-        }
-        _addLine('座位$seat 不要');
+        final int seat = (d['seat'] as num?)?.toInt() ?? -1;
+        if (seat >= 0) _setBubble(_seatQq(seat), '要不起', seconds: 2);
+        _flash('${_seatName(seat)} 要不起');
         break;
       case 'auto_takeover':
-        _addLine('座位${d['seat']} 超时，人机代打（${d['name'] ?? ''}）');
+        _flash('${_seatName((d['seat'] as num?)?.toInt() ?? -1)} 超时，人机代打');
         break;
       case 'takeover':
-        _addLine('座位${d['seat']} 接管了座位（${d['name'] ?? ''}）');
+        _flash('${_seatName((d['seat'] as num?)?.toInt() ?? -1)} 接管了座位');
         break;
       case 'bot_join':
-        _addLine('${d['name'] ?? '人机'} 进桌（座位${d['seat']}）');
+        _flash('${d['name'] ?? '人机'} 进桌（座位${d['seat']}）');
         break;
       case 'bot_kick':
-        _addLine('人机离桌（座位${d['seat']}）');
+        _flash('人机离桌（座位${d['seat']}）');
         break;
       case 'invite_accept':
-        _addLine('AI 进桌了（座位${d['seat']}）', color: const Color(0xFF8BE28B));
+        _flash('AI 进桌了（座位${d['seat']}）');
         break;
       default:
-        _addLine('事件：$k');
+        break;
     }
     if (mounted) setState(() {});
   }
@@ -307,12 +318,12 @@ class _TablePageState extends State<TablePage> {
   // ---------- 操作 ----------
   void _play() {
     if (_selected.isEmpty) return;
-    final cards = _selected.toList()..sort();
+    final List<int> cards = _selected.toList()..sort();
     _send('game.play', {'cards': cards});
   }
 
   void _chat() {
-    final text = _chatCtrl.text.trim();
+    final String text = _chatCtrl.text.trim();
     if (text.isEmpty) return;
     _send('chat', {'text': text});
     _chatCtrl.clear();
@@ -325,7 +336,7 @@ class _TablePageState extends State<TablePage> {
   }
 
   Future<void> _confirmLeave() async {
-    final ok = await showDialog<bool>(
+    final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
         title: const Text('离开牌桌'),
@@ -372,7 +383,7 @@ class _TablePageState extends State<TablePage> {
             const Icon(Icons.casino, size: 52, color: Color(0xFF4FC3F7)),
             const SizedBox(height: 8),
             const Text(
-              '斗地主',
+              'Lunabot',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 20,
@@ -423,92 +434,77 @@ class _TablePageState extends State<TablePage> {
   }
 
   Widget _buildTable(BoxConstraints c) {
-    final st = _state;
-    final double w = c.maxWidth;
-    final double h = c.maxHeight;
-    final int leftSeat = _mySeat >= 0 ? (_mySeat + 2) % 3 : 0;
-    final int rightSeat = _mySeat >= 0 ? (_mySeat + 1) % 3 : 1;
-
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
         Image.asset('assets/bg.png', fit: BoxFit.cover),
+        Padding(
+          padding: EdgeInsets.all(_safeInset),
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints c2) {
+              return _tableContent(c2.maxWidth, c2.maxHeight);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tableContent(double w, double h) {
+    final RoomState? st = _state;
+    final int leftSeat = _mySeat >= 0 ? (_mySeat + 2) % 3 : 0;
+    final int rightSeat = _mySeat >= 0 ? (_mySeat + 1) % 3 : 1;
+    final double playH = math.min(104.0, h * 0.20);
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
         // 顶部中间：底牌
         if (st != null && st.bottom.isNotEmpty && st.landlord != null)
           Positioned(
-            top: h * 0.03,
+            top: 0,
             left: 0,
             right: 0,
             child: Center(child: _bottomRow(st.bottom, h)),
           ),
         // 左右对手
-        Positioned(
-          left: 10,
-          top: h * 0.035,
-          child: _opponent(leftSeat, st),
-        ),
-        Positioned(
-          right: 10,
-          top: h * 0.035,
-          child: _opponent(rightSeat, st),
-        ),
-        // 对手出牌区
-        Positioned(
-          left: 10,
-          top: h * 0.035 + 92,
-          child: _playedBubble(leftSeat, h),
-        ),
-        Positioned(
-          right: 10,
-          top: h * 0.035 + 92,
-          child: _playedBubble(rightSeat, h),
-        ),
-        // 中间：大厅菜单 / 局后结果
-        if (st != null)
+        Positioned(left: 0, top: 0, child: _opponent(leftSeat, st)),
+        Positioned(right: 0, top: 0, child: _opponent(rightSeat, st)),
+        // 头像旁气泡
+        if (st != null) ..._allBubbles(st, leftSeat, rightSeat),
+        // 中央：对局中显示桌面出牌，否则显示小菜单
+        if (st != null && st.inGame)
           Positioned(
-            top: h * 0.30,
             left: 0,
             right: 0,
-            child: Center(child: _centerMenu(st)),
+            top: h * 0.215,
+            child: IgnorePointer(child: Center(child: _centerPlay(st, w, h))),
+          )
+        else if (st != null)
+          Positioned.fill(child: Center(child: _centerMenu(st))),
+        // 系统提示
+        if (_notice.isNotEmpty)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: h * 0.215 + playH + 10,
+            child: Center(child: _noticePill(_notice)),
           ),
         // 我（左下）
-        if (st != null) Positioned(left: 10, bottom: 10, child: _meBadge(st)),
+        if (st != null) Positioned(left: 0, bottom: 0, child: _meBadge(st)),
         // 手牌
         if (st != null)
           Positioned(
             left: 0,
             right: 0,
-            bottom: 6,
+            bottom: 4,
             child: _handArea(st, w, h),
           ),
         // 操作按钮（右下）
         if (st != null)
-          Positioned(right: 12, bottom: 10, child: _actionButtons(st)),
-        // 右上：面板开关 / 离开
-        Positioned(
-          right: 70,
-          top: h * 0.035,
-          child: Row(
-            children: <Widget>[
-              _iconBtn(
-                Icons.article_outlined,
-                '记录',
-                () => setState(() => _showPanel = !_showPanel),
-              ),
-              const SizedBox(width: 6),
-              _iconBtn(Icons.logout_rounded, '离开', _confirmLeave),
-            ],
-          ),
-        ),
-        // 面板：日志 + 发言
-        if (_showPanel)
-          Positioned(
-            left: 10,
-            top: h * 0.035 + 96,
-            width: math.min(240.0, w * 0.30),
-            height: h * 0.42,
-            child: _panel(),
-          ),
+          Positioned(right: 0, bottom: 2, child: _actionButtons(st)),
+        // 右上：聊天输入框 + 离开
+        Positioned(right: 62, top: 0, child: _topRight(w)),
       ],
     );
   }
@@ -517,6 +513,7 @@ class _TablePageState extends State<TablePage> {
     return Tooltip(
       message: tip,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
           width: 34,
@@ -556,7 +553,7 @@ class _TablePageState extends State<TablePage> {
     final bool isTurn = st != null && st.inGame && st.turn == seatIdx;
     final bool isLandlord = st != null && st.landlord == seatIdx;
     final int count = st?.handCount(seatIdx) ?? 0;
-    const double size = 46;
+    const double size = 44;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -579,7 +576,7 @@ class _TablePageState extends State<TablePage> {
         ),
         const SizedBox(height: 3),
         Container(
-          constraints: const BoxConstraints(maxWidth: 96),
+          constraints: const BoxConstraints(maxWidth: 90),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
           decoration: BoxDecoration(
             color: Colors.black.withOpacity(0.45),
@@ -615,46 +612,125 @@ class _TablePageState extends State<TablePage> {
     );
   }
 
-  Widget _playedBubble(int seatIdx, double h) {
-    final List<int>? cards = _lastCards[seatIdx];
-    final bool passed = _lastPass[seatIdx] == true;
-    if (!passed && (cards == null || cards.isEmpty)) {
-      return const SizedBox.shrink();
-    }
-    final double ch = math.max(30.0, h * 0.115);
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.28),
-        borderRadius: BorderRadius.circular(10),
+  Widget _bubbleBox(String text) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 150),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.93),
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: const <BoxShadow>[
+            BoxShadow(color: Color(0x33000000), blurRadius: 4),
+          ],
+        ),
+        child: Text(
+          text,
+          style: const TextStyle(
+            color: Color(0xFF1B1F24),
+            fontSize: 12,
+            height: 1.25,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
-      child: passed
-          ? const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              child: Text(
-                '要不起',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            )
-          : Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (final int c in cards!)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 2),
-                    child: PlayingCard(card: c, height: ch),
-                  ),
-              ],
+    );
+  }
+
+  List<Widget> _allBubbles(RoomState st, int leftSeat, int rightSeat) {
+    final List<Widget> out = <Widget>[];
+    final String lq = st.seatAt(leftSeat)?.qq ?? '';
+    final String rq = st.seatAt(rightSeat)?.qq ?? '';
+    final String mq = _mySeat >= 0
+        ? (st.seatAt(_mySeat)?.qq ?? widget.qq)
+        : widget.qq;
+    if (lq.isNotEmpty && _bubbles.containsKey(lq)) {
+      out.add(Positioned(left: 56, top: 6, child: _bubbleBox(_bubbles[lq]!)));
+    }
+    if (rq.isNotEmpty && _bubbles.containsKey(rq)) {
+      out.add(Positioned(right: 56, top: 6, child: _bubbleBox(_bubbles[rq]!)));
+    }
+    if (_bubbles.containsKey(mq)) {
+      out.add(Positioned(left: 46, bottom: 24, child: _bubbleBox(_bubbles[mq]!)));
+    }
+    return out;
+  }
+
+  Widget _noticePill(String text) {
+    return IgnorePointer(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.black.withOpacity(0.5),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          text,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 桌面中央：上一手出的牌，放大居中显示。
+  Widget _centerPlay(RoomState st, double w, double h) {
+    final LastPlay? last = st.last;
+    if (last == null || last.cards.isEmpty) return const SizedBox.shrink();
+    final double ch = math.min(104.0, h * 0.20);
+    final double cw = ch * PlayingCard.aspect;
+    final int n = last.cards.length;
+    final double maxW = w * 0.66;
+    final double step = n <= 1
+        ? 0.0
+        : math.min(cw * 0.62, math.max(12.0, (maxW - cw) / (n - 1)));
+    final double total = cw + step * (n - 1);
+    final String who = last.seat == _mySeat ? '你' : _seatName(last.seat);
+    final String label =
+        last.comboName.isEmpty ? who : '$who · ${last.comboName}';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          decoration: BoxDecoration(
+            color: Colors.black.withOpacity(0.42),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
             ),
+          ),
+        ),
+        const SizedBox(height: 5),
+        SizedBox(
+          width: total,
+          height: ch,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              for (int i = 0; i < n; i++)
+                Positioned(
+                  left: i * step,
+                  top: 0,
+                  child: PlayingCard(card: last.cards[i], height: ch),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
   Widget _bottomRow(List<int> bottom, double h) {
-    final double ch = math.max(30.0, h * 0.12);
+    final double ch = math.max(28.0, h * 0.105);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
@@ -681,34 +757,31 @@ class _TablePageState extends State<TablePage> {
     );
   }
 
+  /// 桌面中央的小按钮（大厅/局后）。
   Widget _menuBtn(String label, {VoidCallback? onTap, bool primary = false}) {
     final bool enabled = onTap != null;
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Opacity(
         opacity: enabled ? 1 : 0.45,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 84),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            gradient: primary
-                ? const LinearGradient(
-                    colors: <Color>[Color(0xFFFFD54F), Color(0xFFF9A825)],
-                  )
-                : null,
-            color: primary ? null : Colors.white.withOpacity(0.16),
-            borderRadius: BorderRadius.circular(22),
+            color: primary
+                ? const Color(0xFFF9A825)
+                : Colors.black.withOpacity(0.42),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: primary ? const Color(0xFFFFF3C4) : Colors.white38,
-              width: 1.2,
+              width: 1,
             ),
             boxShadow: enabled
                 ? const <BoxShadow>[
                     BoxShadow(
                       color: Color(0x44000000),
-                      blurRadius: 6,
-                      offset: Offset(0, 2),
+                      blurRadius: 4,
+                      offset: Offset(0, 1),
                     ),
                   ]
                 : null,
@@ -717,7 +790,7 @@ class _TablePageState extends State<TablePage> {
             label,
             style: TextStyle(
               color: primary ? const Color(0xFF3E2723) : Colors.white,
-              fontSize: 14,
+              fontSize: 12.5,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -747,55 +820,45 @@ class _TablePageState extends State<TablePage> {
               st.winner == 'landlord' ? '地主获胜' : '农民获胜',
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 22,
+                fontSize: 18,
                 fontWeight: FontWeight.w800,
-                shadows: <Shadow>[
-                  Shadow(color: Colors.black54, blurRadius: 8),
-                ],
+                shadows: <Shadow>[Shadow(color: Colors.black54, blurRadius: 8)],
               ),
             ),
           ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.38),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white24),
-          ),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: <Widget>[
-              _menuBtn(
-                '邀请AI',
-                onTap: seated && hasEmpty && !hasAi
-                    ? () => _send('invite.ai')
-                    : null,
-              ),
-              _menuBtn(
-                '邀请人机',
-                onTap: seated && hasEmpty ? () => _send('invite.bot') : null,
-              ),
-              _menuBtn(
-                '踢出人机',
-                onTap: seated && hasBot ? () => _send('kick.bot') : null,
-              ),
-              _menuBtn('离开', onTap: _confirmLeave),
-              _menuBtn(
-                over ? '下一局' : '开始牌局',
-                primary: true,
-                onTap: seated ? () => _send('game.start') : null,
-              ),
-            ],
-          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.center,
+          children: <Widget>[
+            _menuBtn(
+              '邀请AI',
+              onTap: seated && hasEmpty && !hasAi
+                  ? () => _send('invite.ai')
+                  : null,
+            ),
+            _menuBtn(
+              '邀请人机',
+              onTap: seated && hasEmpty ? () => _send('invite.bot') : null,
+            ),
+            _menuBtn(
+              '踢出人机',
+              onTap: seated && hasBot ? () => _send('kick.bot') : null,
+            ),
+            _menuBtn('离开', onTap: _confirmLeave),
+            _menuBtn(
+              over ? '下一局' : '开始牌局',
+              primary: true,
+              onTap: seated ? () => _send('game.start') : null,
+            ),
+          ],
         ),
         if (!seated)
           const Padding(
-            padding: EdgeInsets.only(top: 8),
+            padding: EdgeInsets.only(top: 6),
             child: Text(
-              '观战中（可在面板里发言）',
-              style: TextStyle(color: Colors.white70, fontSize: 12),
+              '观战中（可在右上输入框发言）',
+              style: TextStyle(color: Colors.white70, fontSize: 11),
             ),
           ),
       ],
@@ -825,20 +888,23 @@ class _TablePageState extends State<TablePage> {
                   ]
                 : null,
           ),
-          child: QqAvatar(qq: widget.qq, name: _myName, size: 40),
+          child: QqAvatar(qq: widget.qq, name: _myName, size: 36),
         ),
         const SizedBox(height: 3),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+          constraints: const BoxConstraints(maxWidth: 76),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
           decoration: BoxDecoration(
             color: Colors.black.withOpacity(0.45),
             borderRadius: BorderRadius.circular(10),
           ),
           child: Text(
-            _mySeat < 0 ? '观战' : '我 · ${_myName.isEmpty ? widget.qq : _myName}',
+            _mySeat < 0 ? '观战' : (_myName.isEmpty ? widget.qq : _myName),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 11,
+              fontSize: 10.5,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -870,8 +936,8 @@ class _TablePageState extends State<TablePage> {
             borderRadius: BorderRadius.circular(12),
           ),
           child: const Text(
-            '观战中 · 点右上「记录」可看对局信息',
-            style: TextStyle(color: Colors.white70, fontSize: 12),
+            '观战中 · 可看所有人的牌，右上输入框发言',
+            style: TextStyle(color: Colors.white70, fontSize: 11),
           ),
         ),
       );
@@ -892,20 +958,19 @@ class _TablePageState extends State<TablePage> {
       );
     }
     final List<int> cards = sortHand(hand).reversed.toList();
-    final double cardH = math.min(96.0, h * 0.27);
+    final double cardH = math.min(132.0, h * 0.33);
     final double cardW = cardH * PlayingCard.aspect;
     final int n = cards.length;
-    final double reserve = math.min(w * 0.30, 260.0);
-    final double avail = math.max(cardW, w - reserve);
+    final double avail = math.max(cardW, w - 78 - 108);
     final double step =
         n <= 1 ? 0.0 : math.min(cardW * 0.60, (avail - cardW) / (n - 1));
     final double total = cardW + step * (n - 1);
-    final double lift = cardH * 0.16;
+    final double lift = cardH * 0.14;
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        SizedBox(
+    return Padding(
+      padding: const EdgeInsets.only(left: 78, right: 108),
+      child: Center(
+        child: SizedBox(
           width: total,
           height: cardH + lift + 4,
           child: Stack(
@@ -925,19 +990,20 @@ class _TablePageState extends State<TablePage> {
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 
   Widget _actBtn(String label, {VoidCallback? onTap, bool primary = false}) {
     final bool enabled = onTap != null;
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Opacity(
         opacity: enabled ? 1 : 0.45,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 92),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+          constraints: const BoxConstraints(minWidth: 88),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             gradient: primary
@@ -1029,44 +1095,30 @@ class _TablePageState extends State<TablePage> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
-      children: buttons,
+      children: <Widget>[
+        for (int i = 0; i < buttons.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: 6),
+          buttons[i],
+        ],
+      ],
     );
   }
 
-  Widget _panel() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.42),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: Column(
-        children: <Widget>[
-          Expanded(
-            child: ListView.builder(
-              controller: _scroll,
-              itemCount: _lines.length,
-              itemBuilder: (BuildContext context, int i) {
-                final _Line l = _lines[i];
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 1),
-                  child: Text(
-                    l.text,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.25,
-                      color: l.color,
-                      fontWeight:
-                          l.bold ? FontWeight.bold : FontWeight.normal,
-                    ),
-                  ),
-                );
-              },
-            ),
+  /// 右上：聊天输入框（原来「记录」按钮的位置）+ 离开按钮。
+  Widget _topRight(double w) {
+    final double inputW = math.min(190.0, math.max(110.0, w * 0.22));
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          width: inputW,
+          height: 32,
+          decoration: BoxDecoration(
+            color: Colors.black.withOpacity(0.42),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white30),
           ),
-          const SizedBox(height: 4),
-          Row(
+          child: Row(
             children: <Widget>[
               Expanded(
                 child: TextField(
@@ -1074,36 +1126,24 @@ class _TablePageState extends State<TablePage> {
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _chat(),
                   style: const TextStyle(color: Colors.white, fontSize: 12),
-                  decoration: InputDecoration(
+                  decoration: const InputDecoration(
                     hintText: '牌桌发言…',
-                    hintStyle: const TextStyle(
-                      color: Colors.white54,
-                      fontSize: 12,
-                    ),
+                    hintStyle: TextStyle(color: Colors.white54, fontSize: 12),
                     isDense: true,
-                    filled: true,
-                    fillColor: Colors.white.withOpacity(0.12),
-                    contentPadding: const EdgeInsets.symmetric(
+                    contentPadding: EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 8,
                     ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
+                    border: InputBorder.none,
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
               GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: _chat,
-                child: Container(
-                  padding: const EdgeInsets.all(7),
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Color(0xFF3B6FD8),
-                  ),
-                  child: const Icon(
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  child: Icon(
                     Icons.send_rounded,
                     size: 15,
                     color: Colors.white,
@@ -1112,8 +1152,10 @@ class _TablePageState extends State<TablePage> {
               ),
             ],
           ),
-        ],
-      ),
+        ),
+        const SizedBox(width: 6),
+        _iconBtn(Icons.logout_rounded, '离开', _confirmLeave),
+      ],
     );
   }
 }

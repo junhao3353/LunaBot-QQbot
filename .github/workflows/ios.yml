@@ -32,12 +32,31 @@ jobs:
           rm -rf ios
           cp -R /tmp/scaffold/ios ./ios
           PLIST=ios/Runner/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 斗地主" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Lunabot" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Lunabot" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 用于视频通话" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 用于视频通话" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 连接局域网内的牌桌服务器" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST"
+
+      - name: Apply app icon
+        run: |
+          set -e
+          ICONSET=ios/Runner/Assets.xcassets/AppIcon.appiconset
+          for f in "$ICONSET"/*.png; do
+            w=$(sips -g pixelWidth "$f" | awk '/pixelWidth/{print $2}')
+            h=$(sips -g pixelHeight "$f" | awk '/pixelHeight/{print $2}')
+            sips -z "$h" "$w" ios_icon/app_icon.png --out "$f" >/dev/null
+          done
+          LAUNCH=ios/Runner/Assets.xcassets/LaunchImage.imageset
+          if [ -d "$LAUNCH" ]; then
+            for f in "$LAUNCH"/*.png; do
+              w=$(sips -g pixelWidth "$f" | awk '/pixelWidth/{print $2}')
+              h=$(sips -g pixelHeight "$f" | awk '/pixelHeight/{print $2}')
+              sips -z "$h" "$w" ios_icon/app_icon.png --out "$f" >/dev/null
+            done
+          fi
 
       - name: Pub get
         run: flutter pub get

@@ -19,7 +19,17 @@ class DdzClient {
   Future<void> connect(String url) async {
     await close();
     _closed = false;
-    final ws = await WebSocket.connect(url).timeout(const Duration(seconds: 10));
+    final WebSocket ws;
+    if (url.startsWith('wss://')) {
+      // 服务器用自签证书（局域网/樱花隧道场景），wss 直接放行证书校验
+      final HttpClient http = HttpClient()
+        ..badCertificateCallback =
+            (X509Certificate cert, String host, int port) => true;
+      ws = await WebSocket.connect(url, customClient: http)
+          .timeout(const Duration(seconds: 10));
+    } else {
+      ws = await WebSocket.connect(url).timeout(const Duration(seconds: 10));
+    }
     _ws = ws;
     ws.listen(
       (dynamic data) {

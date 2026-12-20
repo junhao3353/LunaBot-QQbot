@@ -56,6 +56,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   int _shakeLogin = 0;
 
   bool _avatarLanded = false;
+  double _safeInset = 0;
   Offset? _btnCenter;
   Offset? _starCenter;
   double _btnSize = 66;
@@ -131,6 +132,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     _urlCtrl.text = url;
     _qqCtrl.text = qq;
     _pwCtrl.text = pw;
+    setState(() => _safeInset = prefs.getDouble('ddz_safe') ?? 0.0);
     if (url.isEmpty) return;
 
     setState(() {
@@ -428,30 +430,75 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   }
 
   void _openSettings() {
+    double safe = _safeInset;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (BuildContext ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ListTile(
-                leading: const Icon(Icons.dns_outlined),
-                title: const Text('服务器地址'),
-                subtitle: Text(_serverUrl.isEmpty ? _urlCtrl.text : _serverUrl),
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setModal) {
+            return SafeArea(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    ListTile(
+                      leading: const Icon(Icons.dns_outlined),
+                      title: const Text('服务器地址'),
+                      subtitle: Text(
+                        _serverUrl.isEmpty ? _urlCtrl.text : _serverUrl,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '安全区域边距：${safe.round()}',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF1B1F24),
+                            ),
+                          ),
+                          Slider(
+                            value: safe,
+                            min: 0,
+                            max: 40,
+                            divisions: 40,
+                            label: '${safe.round()}',
+                            onChanged: (double v) {
+                              setModal(() => safe = v);
+                              setState(() => _safeInset = v);
+                            },
+                            onChangeEnd: _saveSafeInset,
+                          ),
+                          const Text(
+                            '牌桌上的头像、手牌、按钮会整体往里收，避免被屏幕圆角 / 刘海 / 摄像头挡住。拖动后进牌桌生效。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF7A8694),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.logout_rounded),
+                      title: const Text('修改服务器 / 退出登录'),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        _backToConfig();
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ),
               ),
-              ListTile(
-                leading: const Icon(Icons.logout_rounded),
-                title: const Text('修改服务器 / 退出登录'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _backToConfig();
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -691,25 +738,23 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   }
 
   Widget _starSlot() {
+    // 头像直接落在这个位置（不再画星星占位）
     return SizedBox(
       key: _starKey,
       width: _starSize,
       height: _starSize,
       child: _avatarLanded
           ? QqAvatar(qq: _qq, name: _name, size: _starSize)
-          : Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.white,
-                border: Border.all(color: const Color(0xFF1B1F24), width: 2.2),
-              ),
-              child: const Icon(
-                Icons.star_border_rounded,
-                size: 32,
-                color: Color(0xFF23313F),
-              ),
-            ),
+          : null,
     );
+  }
+
+  Future<void> _saveSafeInset(double v) async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('ddz_safe', v);
+    } catch (_) {}
+    if (mounted) setState(() => _safeInset = v);
   }
 
   Widget _homeContent() {
