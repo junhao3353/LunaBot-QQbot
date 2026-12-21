@@ -9,7 +9,9 @@ on:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    # Flutter 3.24.5 的 Windows 工具链尚未识别新版 runner 自带的 VS 2026；
+    # 固定 windows-2022（Visual Studio 2022），避免回退到不存在的 VS 2019。
+    runs-on: windows-2022
     timeout-minutes: 45
     defaults:
       run:
