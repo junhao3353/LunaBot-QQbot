@@ -42,6 +42,11 @@ class _TablePageState extends State<TablePage> {
   bool _authErr = false;
 
   final Set<int> _selected = <int>{};
+
+  // 滑动选牌：手指/鼠标按住在一排牌上划过 → 划过的牌连续选中或取消（不用一张张点）
+  bool _dragSelecting = false;
+  bool _dragSelectAdd = true;
+  int _dragLastIdx = -1;
   final Map<String, String> _bubbles = <String, String>{}; // qq -> 气泡文字
   final Map<String, Timer> _bubbleTimers = <String, Timer>{};
   String _notice = '';
@@ -320,7 +325,8 @@ class _TablePageState extends State<TablePage> {
         if (text.isNotEmpty) _setBubble(qq, text);
         break;
       case 'invite.pending':
-        _flash('已发邀请，等 AI 回应…（第 ${data['invited_before'] ?? data['count'] ?? 1} 次）');
+        _flash(
+            '已发邀请，等 AI 回应…（第 ${data['invited_before'] ?? data['count'] ?? 1} 次）');
         break;
       case 'invite.result':
         if (data['ok'] == true || data['accepted'] == true) {
@@ -430,6 +436,14 @@ class _TablePageState extends State<TablePage> {
   void _toggleCard(int c) {
     setState(() {
       if (!_selected.remove(c)) _selected.add(c);
+    });
+  }
+
+  void _endDragSelect() {
+    if (!_dragSelecting) return;
+    setState(() {
+      _dragSelecting = false;
+      _dragLastIdx = -1;
     });
   }
 
@@ -556,7 +570,7 @@ class _TablePageState extends State<TablePage> {
     final double oppPlayH = math.min(118.0, h * 0.24);
     final double myPlayH = math.min(132.0, h * 0.24);
     final double handCardH = math.min(132.0, h * 0.33);
-    final double handBlock = handCardH * 1.14 + 8;
+    final double handBlock = handCardH * 1.20 + 8;
     const double oppCardTop = 138; // 对手出牌：放在气泡下方（气泡在 top:92），避免和消息重叠
     final double oppInset = math.max(40.0, w * 0.075); // 对手出牌往中间靠（不再贴边），右侧对称
     final double oppCardMaxW = w * 0.20;
@@ -834,8 +848,8 @@ class _TablePageState extends State<TablePage> {
     final String lq = st.seatAt(leftSeat)?.qq ?? '';
     final String rq = st.seatAt(rightSeat)?.qq ?? '';
     final int bottomSeat = _mySeat >= 0 ? _mySeat : 2;
-    final String mq = st.seatAt(bottomSeat)?.qq ??
-        (_mySeat >= 0 ? widget.qq : '');
+    final String mq =
+        st.seatAt(bottomSeat)?.qq ?? (_mySeat >= 0 ? widget.qq : '');
     // 气泡放在各自头像下方（对手）/ 上方（自己），并限制在安全区内，
     // 不再压到右上角输入框和离开按钮。
     if (lq.isNotEmpty && _bubbles.containsKey(lq)) {
@@ -845,7 +859,8 @@ class _TablePageState extends State<TablePage> {
       out.add(Positioned(right: 14, top: 92, child: _bubbleBox(_bubbles[rq]!)));
     }
     if (mq.isNotEmpty && _bubbles.containsKey(mq)) {
-      out.add(Positioned(left: 4, bottom: 88, child: _bubbleBox(_bubbles[mq]!)));
+      out.add(
+          Positioned(left: 4, bottom: 88, child: _bubbleBox(_bubbles[mq]!)));
     }
     return out;
   }
@@ -1195,29 +1210,75 @@ class _TablePageState extends State<TablePage> {
     final double step =
         n <= 1 ? 0.0 : math.min(cardW * 0.60, (avail - cardW) / (n - 1));
     final double total = cardW + step * (n - 1);
-    final double lift = cardH * 0.14;
+    // 牌面横坐标 → 牌的下标（后面的牌叠在前面，取最上层的那张）
+    int idxAt(double dx) {
+      if (n <= 0) return -1;
+      if (dx < 0) return 0;
+      if (dx > total) return n - 1;
+      if (n == 1 || step <= 0) return 0;
+      return (dx / step).floor().clamp(0, n - 1);
+    }
+
+    void applyDragTo(int i) {
+      if (i < 0 || i >= n) return;
+      if (_dragSelectAdd) {
+        _selected.add(cards[i]);
+      } else {
+        _selected.remove(cards[i]);
+      }
+    }
 
     return Padding(
       padding: const EdgeInsets.only(left: 78, right: 108),
       child: Center(
-        child: SizedBox(
-          width: total,
-          height: cardH + lift + 4,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              for (int i = 0; i < n; i++)
-                Positioned(
-                  left: i * step,
-                  bottom: 2,
-                  child: PlayingCard(
-                    card: cards[i],
-                    height: cardH,
-                    selected: _selected.contains(cards[i]),
-                    onTap: () => _toggleCard(cards[i]),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (DragStartDetails d) {
+            final int i = idxAt(d.localPosition.dx);
+            if (i < 0) return;
+            setState(() {
+              _dragSelecting = true;
+              // 起点那张已选中 → 划过时取消；未选中 → 划过时选中
+              _dragSelectAdd = !_selected.contains(cards[i]);
+              _dragLastIdx = i;
+              applyDragTo(i);
+            });
+          },
+          onPanUpdate: (DragUpdateDetails d) {
+            if (!_dragSelecting) return;
+            final int i = idxAt(d.localPosition.dx);
+            if (i < 0 || i == _dragLastIdx) return;
+            setState(() {
+              final int from = math.min(_dragLastIdx, i);
+              final int to = math.max(_dragLastIdx, i);
+              for (int k = from; k <= to; k++) {
+                applyDragTo(k);
+              }
+              _dragLastIdx = i;
+            });
+          },
+          onPanEnd: (DragEndDetails _) => _endDragSelect(),
+          onPanCancel: _endDragSelect,
+          child: SizedBox(
+            width: total,
+            height:
+                cardH * (1 + PlayingCard.liftRatio + PlayingCard.bobRatio) + 6,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                for (int i = 0; i < n; i++)
+                  Positioned(
+                    left: i * step,
+                    bottom: 2,
+                    child: PlayingCard(
+                      card: cards[i],
+                      height: cardH,
+                      selected: _selected.contains(cards[i]),
+                      onTap: () => _toggleCard(cards[i]),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

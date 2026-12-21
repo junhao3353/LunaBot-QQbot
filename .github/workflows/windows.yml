@@ -1,0 +1,64 @@
+name: build-windows
+
+on:
+  push:
+    paths:
+      - 'app/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.24.5
+          cache: true
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Test
+        run: flutter test
+
+      - name: Build Windows (release)
+        run: flutter build windows --release
+
+      - name: Build installer EXE and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler not found: $iscc"
+          }
+          & $iscc "windows_installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "dist\lunabot-ddz-windows-x64.zip" -Force
+          Get-Item "dist\Lunabot-Setup-0.3.3.exe", "dist\lunabot-ddz-windows-x64.zip" | Select-Object Name, Length
+
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: lunabot-ddz-windows
+          path: |
+            app/dist/Lunabot-Setup-0.3.3.exe
+            app/dist/lunabot-ddz-windows-x64.zip
+          if-no-files-found: error

@@ -1,7 +1,7 @@
 name: lunabot_ddz
-description: 斗地主手机端（LunaBot）
+description: 斗地主客户端（LunaBot，手机 + 电脑）
 publish_to: 'none'
-version: 1.0.0+1
+version: 0.3.3+33
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

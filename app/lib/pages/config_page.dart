@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app_info.dart';
 import '../client.dart';
 import '../widgets/confirm_button.dart';
 import '../widgets/seat_avatar.dart';
@@ -359,7 +360,8 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     if (star == null) {
       _measureTries++;
       if (_measureTries < 12) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _measureStarAndFly());
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => _measureStarAndFly());
       }
       return;
     }
@@ -502,7 +504,8 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                       ),
                       subtitle: const Text(
                         '进入牌桌后循环播放（3 首轮播），下局进桌生效',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF7A8694)),
+                        style:
+                            TextStyle(fontSize: 12, color: Color(0xFF7A8694)),
                       ),
                       value: music,
                       onChanged: (bool v) {
@@ -518,7 +521,41 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                         _backToConfig();
                       },
                     ),
-                    const SizedBox(height: 8),
+                    const Divider(height: 20),
+                    // 最底下：应用名 / 版本号 / 开发者 GitHub
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                      child: Column(
+                        children: <Widget>[
+                          const Text(
+                            kAppName,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1B1F24),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            kAppVersionLine,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF7A8694),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          SelectableText(
+                            kDeveloperLine,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF7A8694),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 4),
                   ],
                 ),
               ),
@@ -537,8 +574,10 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
         key: _stackKey,
         children: <Widget>[
           Positioned.fill(child: _pageBackground()),
-          if (_stage == _Stage.config || _stage == _Stage.login) ..._buildAuth(),
-          if (_stage == _Stage.welcome || _stage == _Stage.home) ..._buildHome(),
+          if (_stage == _Stage.config || _stage == _Stage.login)
+            ..._buildAuth(),
+          if (_stage == _Stage.welcome || _stage == _Stage.home)
+            ..._buildHome(),
         ],
       ),
     );
@@ -570,8 +609,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
           ? null
           : Icon(prefixIcon, color: const Color(0xFF6B7A8C), size: 20),
       suffixIcon: suffix,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
         borderSide: const BorderSide(color: Color(0xFFD0D9E3)),
