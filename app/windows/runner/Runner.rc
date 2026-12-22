@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "junhao3353" "\0"
-            VALUE "FileDescription", "Lunabot 斗地主" "\0"
+            VALUE "FileDescription", "Lunabot" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "Lunabot" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 junhao3353. All rights reserved." "\0"
             VALUE "OriginalFilename", "Lunabot.exe" "\0"
-            VALUE "ProductName", "Lunabot 斗地主" "\0"
+            VALUE "ProductName", "Lunabot" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

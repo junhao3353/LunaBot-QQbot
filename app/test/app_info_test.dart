@@ -15,10 +15,12 @@ void main() {
     expect(m.group(2), kAppBuild);
   });
 
-  test('开发者 GitHub 与版本行', () {
+  test('开发者 GitHub、应用名与版本行', () {
+    expect(kAppName, 'Lunabot');
+    expect(kAppName.contains('斗地主'), isFalse);
     expect(kDeveloperGithub, 'junhao3353');
     expect(kDeveloperGithubUrl, 'https://github.com/junhao3353');
-    expect(kAppVersionLine, '版本 0.3.3（33）');
+    expect(kAppVersionLine, '版本 0.3.4（34）');
     expect(kDeveloperLine, '开发者 GitHub：@junhao3353');
   });
 }

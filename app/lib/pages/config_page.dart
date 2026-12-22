@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_info.dart';
@@ -30,6 +31,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   final TextEditingController _qqCtrl = TextEditingController();
   final TextEditingController _pwCtrl = TextEditingController();
   bool _obscure = true;
+  bool _obscureUrl = true;
 
   final GlobalKey _stackKey = GlobalKey();
   final GlobalKey _btnKey = GlobalKey();
@@ -438,6 +440,9 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   void _openSettings() {
     double safe = _safeInset;
     bool music = _musicOn;
+    // 每次打开设置都重新隐藏；眼睛只负责显示，显示后原位变成复制按钮。
+    bool showServer = false;
+    final String server = _serverUrl.isEmpty ? _urlCtrl.text : _serverUrl;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -454,7 +459,36 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                       leading: const Icon(Icons.dns_outlined),
                       title: const Text('服务器地址'),
                       subtitle: Text(
-                        _serverUrl.isEmpty ? _urlCtrl.text : _serverUrl,
+                        server.isEmpty
+                            ? '未配置'
+                            : showServer
+                                ? server
+                                : '************',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: IconButton(
+                        tooltip: showServer ? '复制服务器地址' : '显示服务器地址',
+                        icon: Icon(
+                          showServer
+                              ? Icons.copy_rounded
+                              : Icons.visibility_outlined,
+                        ),
+                        onPressed: server.isEmpty
+                            ? null
+                            : () {
+                                if (!showServer) {
+                                  setModal(() => showServer = true);
+                                  return;
+                                }
+                                Clipboard.setData(ClipboardData(text: server));
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('服务器地址已复制到剪贴板'),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              },
                       ),
                     ),
                     Padding(
@@ -563,7 +597,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
           },
         );
       },
-    );
+    ).whenComplete(() => showServer = false);
   }
 
   // ---------- 界面 ----------
@@ -748,11 +782,25 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
       controller: _urlCtrl,
       keyboardType: TextInputType.url,
       autocorrect: false,
+      enableSuggestions: false,
+      obscureText: _obscureUrl,
+      obscuringCharacter: '*',
       textInputAction: TextInputAction.done,
       onSubmitted: (_) => _onConfirm(),
       decoration: _decoration(
         '例如 192.168.1.10:7010 或 ws://host:7010',
         prefixIcon: Icons.dns_outlined,
+        suffix: IconButton(
+          tooltip: _obscureUrl ? '显示服务器地址' : '隐藏服务器地址',
+          icon: Icon(
+            _obscureUrl
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+            size: 20,
+            color: const Color(0xFF6B7A8C),
+          ),
+          onPressed: () => setState(() => _obscureUrl = !_obscureUrl),
+        ),
       ),
     );
   }

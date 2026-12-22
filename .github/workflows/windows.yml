@@ -54,13 +54,13 @@ jobs:
           & $iscc "windows_installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "dist\lunabot-ddz-windows-x64.zip" -Force
-          Get-Item "dist\Lunabot-Setup-0.3.3.exe", "dist\lunabot-ddz-windows-x64.zip" | Select-Object Name, Length
+          Get-Item "dist\Lunabot-Setup-0.3.4.exe", "dist\lunabot-ddz-windows-x64.zip" | Select-Object Name, Length
 
       - name: Upload Windows packages
         uses: actions/upload-artifact@v4
         with:
           name: lunabot-ddz-windows
           path: |
-            app/dist/Lunabot-Setup-0.3.3.exe
+            app/dist/Lunabot-Setup-0.3.4.exe
             app/dist/lunabot-ddz-windows-x64.zip
           if-no-files-found: error

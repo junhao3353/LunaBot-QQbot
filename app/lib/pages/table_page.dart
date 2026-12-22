@@ -29,6 +29,13 @@ class TablePage extends StatefulWidget {
   State<TablePage> createState() => _TablePageState();
 }
 
+/// 电脑窗口放大时，牌桌内容整体等比放大；手机/小窗口维持原来的尺寸。
+/// 以 1280×720 为基准，取宽、高方向较小的倍率，保证控件不会只横着拉大。
+double tableContentScale(double width, double height) {
+  if (width <= 0 || height <= 0) return 1.0;
+  return math.max(1.0, math.min(width / 1280.0, height / 720.0));
+}
+
 class _TablePageState extends State<TablePage> {
   final DdzClient _client = DdzClient();
   StreamSubscription<Map<String, dynamic>>? _sub;
@@ -554,7 +561,22 @@ class _TablePageState extends State<TablePage> {
           padding: EdgeInsets.all(_safeInset),
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints c2) {
-              return _tableContent(c2.maxWidth, c2.maxHeight);
+              final double w = c2.maxWidth;
+              final double h = c2.maxHeight;
+              final double scale = tableContentScale(w, h);
+              final double logicalW = w / scale;
+              final double logicalH = h / scale;
+              // FittedBox 同时缩放手牌、出牌、头像、文字和所有按钮，并正确转换点击坐标。
+              // 背景图仍在实际窗口里 cover 铺满，不参与缩放，因此拉伸窗口不会留黑边。
+              return FittedBox(
+                fit: BoxFit.fill,
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: logicalW,
+                  height: logicalH,
+                  child: _tableContent(logicalW, logicalH),
+                ),
+              );
             },
           ),
         ),
