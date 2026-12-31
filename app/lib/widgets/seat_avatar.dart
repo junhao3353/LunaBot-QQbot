@@ -27,8 +27,9 @@ class QqAvatar extends StatelessWidget {
             width: size,
             height: size,
             fit: BoxFit.cover,
-            errorBuilder: (BuildContext context, Object error, StackTrace? st) =>
-                fallback,
+            errorBuilder:
+                (BuildContext context, Object error, StackTrace? st) =>
+                    fallback,
             loadingBuilder: (BuildContext context, Widget child,
                 ImageChunkEvent? progress) {
               return progress == null ? child : fallback;
@@ -71,7 +72,15 @@ class SeatAvatar extends StatelessWidget {
   final SeatInfo? seat;
   final double size;
 
-  const SeatAvatar({super.key, required this.seat, this.size = 46});
+  /// 进桌彩蛋期间临时盖住有人座位的头像；空位不替换。
+  final String? overrideAsset;
+
+  const SeatAvatar({
+    super.key,
+    required this.seat,
+    this.size = 46,
+    this.overrideAsset,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +98,16 @@ class SeatAvatar extends StatelessWidget {
           Icons.person_outline,
           size: size * 0.55,
           color: Colors.white70,
+        ),
+      );
+    }
+    if (overrideAsset != null) {
+      return ClipOval(
+        child: Image.asset(
+          overrideAsset!,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
         ),
       );
     }

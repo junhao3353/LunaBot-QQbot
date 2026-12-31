@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
@@ -7,7 +9,10 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../client.dart';
+import '../ddz_voice.dart';
 import '../models.dart';
+import '../play_fx.dart';
+import '../widgets/played_cards.dart';
 import '../widgets/playing_card.dart';
 import '../widgets/seat_avatar.dart';
 
@@ -37,8 +42,16 @@ double tableContentScale(double width, double height) {
 }
 
 class _TablePageState extends State<TablePage> {
+  static const String _kVoiceRoleKey = 'ddz_voice_role';
+  static const String _kEasterUsedKey = 'ddz_easter_used';
+  static const String _kEasterAvatar = 'assets/easter/gunmu.jpg';
+  static const int _kVoiceMaxBytes = 1048576;
+  static final Map<String, String> _voiceFileCache = <String, String>{};
+  static final RegExp _kVoiceHash = RegExp(r'^[0-9a-f]{64}$');
+
   final DdzClient _client = DdzClient();
   StreamSubscription<Map<String, dynamic>>? _sub;
+  final Completer<void> _prefsReady = Completer<void>();
   RoomState? _state;
   int _mySeat = -1;
   String _myName = '';
@@ -47,6 +60,8 @@ class _TablePageState extends State<TablePage> {
   bool _connecting = false;
   String? _loginError;
   bool _authErr = false;
+  bool _disposed = false;
+  int _voiceRole = 1;
 
   final Set<int> _selected = <int>{};
 
@@ -60,7 +75,26 @@ class _TablePageState extends State<TablePage> {
   Timer? _noticeTimer;
   double _safeInset = 0;
   final Map<int, List<int>> _seatPlay = <int, List<int>>{}; // 座位 -> 最近一手牌
+  final Map<int, int> _playSerial = <int, int>{}; // 每座位每出一手就换 key 重播落桌动画
   final TextEditingController _chatCtrl = TextEditingController();
+
+  // 语音：人类角色用安装包内素材，AI 用服务端缓存下发；全部在一台播放器上排队。
+  final AudioPlayer _voicePlayer = AudioPlayer();
+  StreamSubscription<void>? _voiceCompleteSub;
+  Completer<void>? _voiceWait;
+  final List<Map<String, dynamic>> _voiceQueue = <Map<String, dynamic>>[];
+  final Map<String, Completer<String?>> _voiceRequests =
+      <String, Completer<String?>>{};
+  final VoiceVariantPicker _voicePicker = VoiceVariantPicker();
+  bool _voicePlaying = false;
+
+  // 进桌彩蛋：安装后首次进桌才有 5% 机会，命中后播枪声并临时换下所有有人座位头像。
+  final AudioPlayer _easterPlayer = AudioPlayer();
+  StreamSubscription<void>? _easterCompleteSub;
+  Timer? _easterTimer;
+  bool _easterUsed = false;
+  bool _easterRolledThisEntry = false;
+  bool _easterActive = false;
 
   // 背景音乐：设置里可关（prefs: ddz_music）；三首依次播，第三首放完回到第一首无限循环
   final AudioPlayer _music = AudioPlayer();
@@ -84,6 +118,13 @@ class _TablePageState extends State<TablePage> {
       DeviceOrientation.landscapeRight,
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _voiceCompleteSub = _voicePlayer.onPlayerComplete.listen((_) {
+      final Completer<void>? wait = _voiceWait;
+      if (wait != null && !wait.isCompleted) wait.complete();
+    });
+    _easterCompleteSub =
+        _easterPlayer.onPlayerComplete.listen((_) => _endEasterEgg());
+    unawaited(_prepareAuxAudio());
     _loadPrefs();
     _sub = _client.stream.listen(_onMessage);
     _connectAndLogin();
@@ -94,13 +135,36 @@ class _TablePageState extends State<TablePage> {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final double v = prefs.getDouble('ddz_safe') ?? 0.0;
       final bool musicOn = prefs.getBool('ddz_music') ?? true;
+      final int role = normalizeVoiceRole(prefs.get(_kVoiceRoleKey));
+      final bool easterUsed = prefs.getBool(_kEasterUsedKey) ?? false;
       if (!mounted) return;
       setState(() {
         _safeInset = v;
         _musicOn = musicOn;
+        _voiceRole = role;
+        _easterUsed = easterUsed;
+        _bgmIdx = pickInitialBgmIndex(
+          _bgmTracks.length,
+          math.Random().nextInt(1 << 31),
+        );
       });
       if (musicOn) _startMusic();
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (!_prefsReady.isCompleted) _prefsReady.complete();
+    }
+  }
+
+  Future<void> _prepareAuxAudio() async {
+    final AudioContext ctx =
+        AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers)
+            .build();
+    for (final AudioPlayer p in <AudioPlayer>[_voicePlayer, _easterPlayer]) {
+      try {
+        await p.setReleaseMode(ReleaseMode.stop);
+        await p.setAudioContext(ctx);
+      } catch (_) {}
+    }
   }
 
   void _startMusic() {
@@ -153,6 +217,20 @@ class _TablePageState extends State<TablePage> {
 
   @override
   void dispose() {
+    _disposed = true;
+    _easterTimer?.cancel();
+    _easterCompleteSub?.cancel();
+    _voiceCompleteSub?.cancel();
+    _voiceQueue.clear();
+    for (final Completer<String?> c in _voiceRequests.values) {
+      if (!c.isCompleted) c.complete(null);
+    }
+    _voiceRequests.clear();
+    final Completer<void>? wait = _voiceWait;
+    _voiceWait = null;
+    if (wait != null && !wait.isCompleted) wait.complete();
+    _voicePlayer.dispose();
+    _easterPlayer.dispose();
     _sub?.cancel();
     _noticeTimer?.cancel();
     for (final Timer t in _bubbleTimers.values) {
@@ -193,7 +271,13 @@ class _TablePageState extends State<TablePage> {
     }
     if (!mounted) return;
     setState(() => _status = '已连接，正在登录…');
-    _client.login(widget.qq, widget.password);
+    await _prefsReady.future;
+    if (!mounted) return;
+    _client.login(
+      widget.qq,
+      widget.password,
+      voiceRole: normalizeVoiceRole(_voiceRole),
+    );
   }
 
   void _send(String type, [Map<String, dynamic>? data]) {
@@ -215,6 +299,175 @@ class _TablePageState extends State<TablePage> {
     _noticeTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) setState(() => _notice = '');
     });
+  }
+
+  // ---------- 牌桌语音 ----------
+  void _enqueueLocalVoice(String asset) {
+    if (_disposed) return;
+    _voiceQueue.add(<String, dynamic>{'asset': asset});
+    unawaited(_drainVoiceQueue());
+  }
+
+  void _playHumanVoice(String kind, int seat, {bool? call, String? combo}) {
+    final SeatInfo? s = _state?.seatAt(seat);
+    if (s == null) return;
+    final String? category = humanVoiceCategory(
+      s.kind,
+      action: kind,
+      call: call,
+      combo: combo,
+    );
+    if (category == null) return;
+    final String? clip = _voicePicker.next(s.voiceRole, category);
+    if (clip != null) _enqueueLocalVoice(clip);
+  }
+
+  void _onVoicePlay(Map<String, dynamic> d) {
+    final String hash = '${d['hash'] ?? ''}';
+    final int size = (d['size'] as num?)?.toInt() ?? 0;
+    if (_disposed || !_kVoiceHash.hasMatch(hash)) return;
+    if (size <= 0 || size > _kVoiceMaxBytes) return;
+    _voiceQueue.add(<String, dynamic>{'hash': hash, 'size': size});
+    unawaited(_drainVoiceQueue());
+  }
+
+  Future<String?> _ensureVoiceFile(String hash, int size) async {
+    final String? cached = _voiceFileCache[hash];
+    if (cached != null) {
+      final File f = File(cached);
+      if (await f.exists() && await f.length() == size) return cached;
+      _voiceFileCache.remove(hash);
+    }
+    if (_disposed) return null;
+    final Completer<String?> c = Completer<String?>();
+    _voiceRequests[hash] = c;
+    _send('voice.get', <String, dynamic>{'hash': hash});
+    try {
+      final String? path = await c.future.timeout(const Duration(seconds: 20));
+      if (path == null) return null;
+      final File f = File(path);
+      if (!await f.exists() || await f.length() != size) return null;
+      return path;
+    } on TimeoutException {
+      return null;
+    } finally {
+      if (identical(_voiceRequests[hash], c)) _voiceRequests.remove(hash);
+    }
+  }
+
+  Future<void> _acceptVoiceData(Map<String, dynamic> d) async {
+    final String hash = '${d['hash'] ?? ''}';
+    final Completer<String?>? pending = _voiceRequests[hash];
+    if (pending == null) return;
+    String? tmp;
+    try {
+      if (!_kVoiceHash.hasMatch(hash)) throw const FormatException('bad hash');
+      final List<int> bytes = base64Decode('${d['data'] ?? ''}');
+      if (bytes.isEmpty || bytes.length > _kVoiceMaxBytes) {
+        throw const FormatException('bad voice size');
+      }
+      final Directory dir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}ddz_voice_cache',
+      );
+      await dir.create(recursive: true);
+      final String path = '${dir.path}${Platform.pathSeparator}$hash.mp3';
+      tmp = '$path.${DateTime.now().microsecondsSinceEpoch}.tmp';
+      await File(tmp).writeAsBytes(bytes, flush: true);
+      final File out = File(path);
+      if (await out.exists()) await out.delete();
+      await File(tmp).rename(path);
+      tmp = null;
+      _voiceFileCache[hash] = path;
+      if (!pending.isCompleted) pending.complete(path);
+    } catch (_) {
+      if (tmp != null) {
+        try {
+          await File(tmp).delete();
+        } catch (_) {}
+      }
+      if (!pending.isCompleted) pending.complete(null);
+    }
+  }
+
+  Future<void> _drainVoiceQueue() async {
+    if (_voicePlaying || _disposed) return;
+    _voicePlaying = true;
+    try {
+      while (!_disposed && mounted && _voiceQueue.isNotEmpty) {
+        final Map<String, dynamic> item = _voiceQueue.removeAt(0);
+        final Completer<void> wait = Completer<void>();
+        _voiceWait = wait;
+        try {
+          await _voicePlayer.stop();
+          if (item['asset'] != null) {
+            await _voicePlayer.play(
+              AssetSource('${item['asset']}'),
+              volume: 1.0,
+            );
+            await wait.future.timeout(const Duration(seconds: 32));
+          } else {
+            final String hash = '${item['hash']}';
+            final int size = item['size'] as int;
+            final String? path = await _ensureVoiceFile(hash, size);
+            if (path == null) continue;
+            await _voicePlayer.play(DeviceFileSource(path), volume: 1.0);
+            final int secs = math.max(15, math.min(240, (size / 4000).ceil()));
+            await wait.future.timeout(Duration(seconds: secs));
+          }
+        } on TimeoutException {
+          try {
+            await _voicePlayer.stop();
+          } catch (_) {}
+        } catch (_) {
+          try {
+            await _voicePlayer.stop();
+          } catch (_) {}
+        } finally {
+          if (identical(_voiceWait, wait)) _voiceWait = null;
+        }
+      }
+    } finally {
+      _voicePlaying = false;
+    }
+  }
+
+  // ---------- 进桌一次性彩蛋 ----------
+  void _rollEasterEggOnce() {
+    if (_easterRolledThisEntry) return;
+    _easterRolledThisEntry = true;
+    final bool hit = shouldTriggerEasterEgg(
+      alreadyUsed: _easterUsed,
+      roll: math.Random().nextInt(100),
+    );
+    if (!hit) return;
+    _easterUsed = true;
+    if (mounted) setState(() => _easterActive = true);
+    unawaited(_saveEasterUsed());
+    unawaited(_playEasterAudio());
+  }
+
+  Future<void> _saveEasterUsed() async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kEasterUsedKey, true);
+    } catch (_) {}
+  }
+
+  Future<void> _playEasterAudio() async {
+    _easterTimer?.cancel();
+    // 正常由播放完成事件收起头像；个别系统不发完成事件时，90 秒兜底恢复。
+    _easterTimer = Timer(const Duration(seconds: 90), _endEasterEgg);
+    try {
+      await _easterPlayer.play(AssetSource('easter/gunmu.mp3'), volume: 1.0);
+    } catch (_) {}
+  }
+
+  void _endEasterEgg() {
+    _easterTimer?.cancel();
+    _easterTimer = null;
+    if (!_disposed && mounted && _easterActive) {
+      setState(() => _easterActive = false);
+    }
   }
 
   /// 头像旁的气泡（聊天 / 要不起 / 叫地主 等），几秒后自动消失。
@@ -279,6 +532,7 @@ class _TablePageState extends State<TablePage> {
           _status = '已登录：$_myName';
         });
         _flash('登录成功：$_myName');
+        _rollEasterEggOnce();
         break;
       case 'login.err':
         _authErr = true;
@@ -331,6 +585,17 @@ class _TablePageState extends State<TablePage> {
         final String text = '${data['text'] ?? ''}';
         if (text.isNotEmpty) _setBubble(qq, text);
         break;
+      case 'voice.play':
+        _onVoicePlay(data);
+        break;
+      case 'voice.data':
+        unawaited(_acceptVoiceData(data));
+        break;
+      case 'voice.missing':
+        final Completer<String?>? pending =
+            _voiceRequests['${data['hash'] ?? ''}'];
+        if (pending != null && !pending.isCompleted) pending.complete(null);
+        break;
       case 'invite.pending':
         _flash(
             '已发邀请，等 AI 回应…（第 ${data['invited_before'] ?? data['count'] ?? 1} 次）');
@@ -376,6 +641,7 @@ class _TablePageState extends State<TablePage> {
         final bool call = d['call'] == true;
         if (seat >= 0) {
           _statusBubble(_seatQq(seat), call ? '叫地主！' : '不叫');
+          _playHumanVoice('bid', seat, call: call);
         }
         break;
       case 'landlord':
@@ -393,6 +659,8 @@ class _TablePageState extends State<TablePage> {
         if (seat >= 0) {
           _clearStatusBubble(_seatQq(seat));
           _seatPlay[seat] = cards;
+          _playSerial[seat] = (_playSerial[seat] ?? 0) + 1;
+          _playHumanVoice('play', seat, combo: '${d['combo'] ?? ''}');
         }
         break;
       case 'pass':
@@ -400,6 +668,7 @@ class _TablePageState extends State<TablePage> {
         if (seat >= 0) {
           _statusBubble(_seatQq(seat), '要不起');
           _seatPlay.remove(seat);
+          _playHumanVoice('pass', seat);
         }
         break;
       case 'auto_takeover':
@@ -622,6 +891,7 @@ class _TablePageState extends State<TablePage> {
                   _playOf(st, leftSeat)!,
                   oppPlayH,
                   oppCardMaxW,
+                  leftSeat,
                 ),
               ),
             ),
@@ -634,6 +904,7 @@ class _TablePageState extends State<TablePage> {
                   _playOf(st, rightSeat)!,
                   oppPlayH,
                   oppCardMaxW,
+                  rightSeat,
                 ),
               ),
             ),
@@ -648,6 +919,7 @@ class _TablePageState extends State<TablePage> {
                     _playOf(st, bottomSeat)!,
                     myPlayH,
                     w * 0.42,
+                    bottomSeat,
                   ),
                 ),
               ),
@@ -710,28 +982,13 @@ class _TablePageState extends State<TablePage> {
     return null;
   }
 
-  /// 一组出的牌：叠放显示，近座位位置放大。
-  Widget _playedCards(List<int> cards, double ch, double maxW) {
-    final double cw = ch * PlayingCard.aspect;
-    final int n = cards.length;
-    final double step = n <= 1
-        ? 0.0
-        : math.min(cw * 0.58, math.max(8.0, (maxW - cw) / (n - 1)));
-    final double total = cw + step * (n - 1);
-    return SizedBox(
-      width: total,
+  /// 一组出的牌：叠放显示，近座位位置放大；换座位出牌序号时重播落桌动画。
+  Widget _playedCards(List<int> cards, double ch, double maxW, int seat) {
+    return PlayedCards(
+      key: ValueKey<String>('played-$seat-${_playSerial[seat] ?? 0}'),
+      cards: cards,
       height: ch,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          for (int i = 0; i < n; i++)
-            Positioned(
-              left: i * step,
-              top: 0,
-              child: PlayingCard(card: cards[i], height: ch),
-            ),
-        ],
-      ),
+      maxWidth: maxW,
     );
   }
 
@@ -798,7 +1055,11 @@ class _TablePageState extends State<TablePage> {
                   ]
                 : null,
           ),
-          child: SeatAvatar(seat: s, size: size),
+          child: SeatAvatar(
+            seat: s,
+            size: size,
+            overrideAsset: _easterActive ? _kEasterAvatar : null,
+          ),
         ),
         const SizedBox(height: 3),
         Container(
@@ -1155,7 +1416,16 @@ class _TablePageState extends State<TablePage> {
                   ]
                 : null,
           ),
-          child: QqAvatar(qq: widget.qq, name: _myName, size: 36),
+          child: _easterActive && _mySeat >= 0
+              ? ClipOval(
+                  child: Image.asset(
+                    _kEasterAvatar,
+                    width: 36,
+                    height: 36,
+                    fit: BoxFit.cover,
+                  ),
+                )
+              : QqAvatar(qq: widget.qq, name: _myName, size: 36),
         ),
         const SizedBox(height: 3),
         Container(

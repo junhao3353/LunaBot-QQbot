@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_info.dart';
 import '../client.dart';
+import '../ddz_voice.dart';
+import '../time_greeting.dart';
 import '../widgets/confirm_button.dart';
 import '../widgets/seat_avatar.dart';
 import '../widgets/shake_widget.dart';
@@ -26,6 +28,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   final DdzClient _client = DdzClient();
   StreamSubscription<Map<String, dynamic>>? _sub;
   Timer? _loginTimer;
+  Timer? _greetingTimer;
 
   final TextEditingController _urlCtrl = TextEditingController();
   final TextEditingController _qqCtrl = TextEditingController();
@@ -61,6 +64,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   bool _avatarLanded = false;
   double _safeInset = 0;
   bool _musicOn = true;
+  int _voiceRole = 1;
   Offset? _btnCenter;
   Offset? _starCenter;
   double _btnSize = 66;
@@ -80,12 +84,14 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     _cardCtrl.addListener(_onAnimTick);
     _flyCtrl.addStatusListener(_onFlyStatus);
     _cardCtrl.addStatusListener(_onCardStatus);
+    _scheduleGreetingRefresh();
     _restoreAndAutoConnect();
   }
 
   @override
   void dispose() {
     _loginTimer?.cancel();
+    _greetingTimer?.cancel();
     _sub?.cancel();
     _client.dispose();
     _urlCtrl.dispose();
@@ -99,6 +105,16 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
 
   void _onAnimTick() {
     if (mounted) setState(() {});
+  }
+
+  void _scheduleGreetingRefresh() {
+    _greetingTimer?.cancel();
+    final Duration wait = untilNextGreetingRefresh(DateTime.now());
+    _greetingTimer = Timer(wait + const Duration(milliseconds: 200), () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleGreetingRefresh();
+    });
   }
 
   // ---------- 地址与连接 ----------
@@ -139,6 +155,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     setState(() {
       _safeInset = prefs.getDouble('ddz_safe') ?? 0.0;
       _musicOn = prefs.getBool('ddz_music') ?? true;
+      _voiceRole = normalizeVoiceRole(prefs.get('ddz_voice_role'));
     });
     if (url.isEmpty) return;
 
@@ -400,16 +417,6 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     }
   }
 
-  String _greeting() {
-    final int h = DateTime.now().hour;
-    if (h < 5) return '夜深了';
-    if (h < 11) return '早上好';
-    if (h < 13) return '中午好';
-    if (h < 18) return '下午好';
-    if (h < 23) return '晚上好';
-    return '夜深了';
-  }
-
   // ---------- 首页操作 ----------
   void _openTable() {
     Navigator.of(context).push(
@@ -440,6 +447,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
   void _openSettings() {
     double safe = _safeInset;
     bool music = _musicOn;
+    int voiceRole = normalizeVoiceRole(_voiceRole);
     // 每次打开设置都重新隐藏；眼睛只负责显示，显示后原位变成复制按钮。
     bool showServer = false;
     final String server = _serverUrl.isEmpty ? _urlCtrl.text : _serverUrl;
@@ -537,7 +545,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                         ),
                       ),
                       subtitle: const Text(
-                        '进入牌桌后循环播放（3 首轮播），下局进桌生效',
+                        '每次进入牌桌随机选一首开始，之后顺序轮播；下局进桌生效',
                         style:
                             TextStyle(fontSize: 12, color: Color(0xFF7A8694)),
                       ),
@@ -547,6 +555,61 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                         _saveMusic(v);
                       },
                     ),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(18, 8, 18, 2),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '我的牌桌音色',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1B1F24),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 18),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '只改变你出牌、叫地主时的声音，其他玩家也会听到；AI 用自己的动态语音。选好后下局进桌生效。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF7A8694),
+                          ),
+                        ),
+                      ),
+                    ),
+                    for (final DdzVoiceRole role in kDdzVoiceRoles)
+                      RadioListTile<int>(
+                        key: ValueKey<String>('voice-role-${role.id}'),
+                        value: role.id,
+                        groupValue: voiceRole,
+                        dense: true,
+                        secondary: Icon(
+                          role.id == 1
+                              ? Icons.nightlight_round
+                              : Icons.record_voice_over_outlined,
+                        ),
+                        title: Text(
+                          role.name,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          role.description,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onChanged: (int? v) {
+                          if (v == null) return;
+                          setModal(() => voiceRole = v);
+                          _saveVoiceRole(v);
+                        },
+                      ),
                     ListTile(
                       leading: const Icon(Icons.logout_rounded),
                       title: const Text('修改服务器 / 退出登录'),
@@ -876,10 +939,22 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
     if (mounted) setState(() => _safeInset = v);
   }
 
+  Future<void> _saveVoiceRole(int role) async {
+    final int v = normalizeVoiceRole(role);
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('ddz_voice_role', v);
+    } catch (_) {}
+    if (mounted) setState(() => _voiceRole = v);
+  }
+
   Widget _homeContent() {
     final double mqWidth = MediaQuery.of(context).size.width;
     final double cardT = Curves.easeOutCubic.transform(_cardCtrl.value);
     final double cardW = math.min(mqWidth - 44, 420.0);
+    final DateTime now = DateTime.now();
+    final bool newYear = isNewYearGreetingTime(now);
+    final String greeting = greetingText(now);
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -907,7 +982,7 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(
-                            '$_name  ${_greeting()}！',
+                            '$_name  $greeting',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -916,6 +991,19 @@ class _ConfigPageState extends State<ConfigPage> with TickerProviderStateMixin {
                               color: Color(0xFF1B1F24),
                             ),
                           ),
+                          if (newYear) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Text(
+                              greetingText(now, newYearEnglish: true),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFFE65100),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 4),
                           Text(
                             'QQ $_qq',

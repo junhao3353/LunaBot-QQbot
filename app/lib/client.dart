@@ -74,8 +74,8 @@ class DdzClient {
     }
   }
 
-  void login(String qq, String password) {
-    send('login', {'qq': qq, 'password': password});
+  void login(String qq, String password, {int voiceRole = 1}) {
+    send('login', {'qq': qq, 'password': password, 'voice_role': voiceRole});
   }
 
   Future<void> close() async {

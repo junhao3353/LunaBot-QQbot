@@ -1,7 +1,7 @@
 name: lunabot_ddz
 description: Lunabot 游戏客户端（手机 + 电脑）
 publish_to: 'none'
-version: 0.3.4+34
+version: 0.3.5+35
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -23,3 +23,7 @@ flutter:
     - assets/
     - assets/cards/
     - assets/music/
+    - assets/voice/
+    - assets/voice/role_1/
+    - assets/voice/role_2/
+    - assets/easter/

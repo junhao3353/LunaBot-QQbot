@@ -20,7 +20,7 @@ void main() {
     expect(kAppName.contains('斗地主'), isFalse);
     expect(kDeveloperGithub, 'junhao3353');
     expect(kDeveloperGithubUrl, 'https://github.com/junhao3353');
-    expect(kAppVersionLine, '版本 0.3.4（34）');
+    expect(kAppVersionLine, '版本 0.3.5（35）');
     expect(kDeveloperLine, '开发者 GitHub：@junhao3353');
   });
 }

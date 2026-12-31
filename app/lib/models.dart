@@ -1,7 +1,19 @@
 // 牌面与房间状态的数据模型（与 card-phone-server 的协议字段一一对应）。
 
 const List<String> kRanks = [
-  '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A', '2'
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '10',
+  'J',
+  'Q',
+  'K',
+  'A',
+  '2'
 ];
 const List<String> kSuits = ['♠', '♥', '♣', '♦'];
 
@@ -78,6 +90,7 @@ class SeatInfo {
   final String kind;
   final bool auto;
   final bool online;
+  final int voiceRole;
 
   const SeatInfo({
     required this.seat,
@@ -86,6 +99,7 @@ class SeatInfo {
     required this.kind,
     required this.auto,
     required this.online,
+    this.voiceRole = 1,
   });
 
   factory SeatInfo.fromJson(Map<String, dynamic> j) {
@@ -96,6 +110,7 @@ class SeatInfo {
       kind: '${j['kind'] ?? 'human'}',
       auto: j['auto'] == true,
       online: j['online'] != false,
+      voiceRole: (j['voice_role'] as num?)?.toInt() ?? 1,
     );
   }
 
@@ -175,7 +190,8 @@ class RoomState {
   factory RoomState.fromJson(Map<String, dynamic> j) {
     final rawSeats = (j['seats'] as List?) ?? const [];
     final seats = rawSeats
-        .map((e) => e is Map ? SeatInfo.fromJson(Map<String, dynamic>.from(e)) : null)
+        .map((e) =>
+            e is Map ? SeatInfo.fromJson(Map<String, dynamic>.from(e)) : null)
         .toList();
     final rawObs = (j['observers'] as List?) ?? const [];
     final observers = rawObs
@@ -194,7 +210,9 @@ class RoomState {
       turn: (j['turn'] as num?)?.toInt(),
       landlord: (j['landlord'] as num?)?.toInt(),
       bottom: _intList(j['bottom']),
-      last: lastRaw is Map ? LastPlay.fromJson(Map<String, dynamic>.from(lastRaw)) : null,
+      last: lastRaw is Map
+          ? LastPlay.fromJson(Map<String, dynamic>.from(lastRaw))
+          : null,
       hands: _intList(j['hands']),
       hand: j['hand'] is List ? _intList(j['hand']) : null,
       allHands: allHands,
